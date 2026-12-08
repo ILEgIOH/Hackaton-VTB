@@ -419,6 +419,43 @@ R("POST", "/settings/thresholds", "edit_thresholds", async b => { const cov = pa
 R("POST", "/settings/ai", "ai_settings", async b => { if (window.CC_JURY) throw err("Настройки провайдера доступны только владельцу стенда", 403); const a = DB.settings.ai; ["base_url", "model"].forEach(k => { if (typeof b[k] === "string" && b[k].trim()) a[k] = b[k].trim(); }); if ("enabled" in b) a.enabled = !!b.enabled; if (typeof b.api_key === "string" && b.api_key.trim()) a.api_key = b.api_key.trim(); if (b.clear_key) a.api_key = ""; if ("interval_min" in b) a.interval_min = Math.max(1, Math.min(1440, +b.interval_min || 30)); if ("simulate" in b) DB.settings.simulate = !!b.simulate; return settingsPayload(); });
 const DEMO_NOTE = "В демо-версии внешние API отключены. Запустите приложение локально (python run.py) и подключите модель в настройках";
 R("POST", "/ai/test", "ai_settings", async () => { throw err(DEMO_NOTE, 502); }); R("POST", "/ai/models", "ai_settings", async () => { throw err(DEMO_NOTE, 502); });
+// Read-only illustrative stress, independent of LLM. Apply at most one haircut per GPU.
+function juryImpact(d, detail, now) {
+  const v=detail.valuation, debt=detail.debt_now, cv=detail.forecast.covenant;
+  const money=n=>Math.round(Math.max(0,n)), ratio=n=>n==null?null:Math.round(n*10000)/10000;
+  let reduction=0, exposed=0, affected=0;
+  const rows=d.servers.map((s,i)=>{
+    const per=v.per_model[s.model], unit=per && per.cards ? per.market/per.cards : 0;
+    const online=d.telemetry_mode==="agent"?isOnline(s,now):null;
+    const fresh=d.telemetry_mode!=="none" && !!d.telemetry_mode && online!==false;
+    let hot=0, mismatch=0, monitored=0, loss=0, maxTemp=null, count=0;
+    for(const g of s.gpus){
+      const swap=!!g.actual_serial && g.actual_serial!==g.serial;
+      const temperature=fresh && Number.isFinite(g.temp)?g.temp:null;
+      const overheating=temperature!==null && temperature>=85;
+      if(temperature!==null){monitored++;maxTemp=maxTemp===null?temperature:Math.max(maxTemp,temperature);}
+      if(overheating)hot++;
+      if(swap)mismatch++;
+      const h=swap?1:online===false?.2:overheating?.1:0;
+      if(h>0){affected++;count++;exposed+=unit;}
+      loss+=unit*h;
+    }
+    reduction+=loss;
+    return {id:i+1,model:s.model,cards:s.gpus.length,monitored,hot,mismatch,online,
+      max_temp:maxTemp,market:money(unit*s.gpus.length),haircut:money(loss),affected:count};
+  });
+  const stressed=Math.max(0,v.market-reduction), stressedLiq=stressed*(1-v.liquidation_discount);
+  const pts=detail.forecast.points, p12=pts.find(p=>p.m===12)||pts[pts.length-1];
+  return {debt:money(debt),exposed:money(exposed),haircut:money(reduction),affected,
+    stressed_market:money(stressed),stressed_liquidation:money(stressedLiq),
+    stressed_coverage:debt>1?ratio(stressed/debt):null,
+    debt_gap:money(debt-stressedLiq),covenant_gap:money(debt*cv-stressed),
+    recommended_loan:money(detail.recommendation.max_loan),
+    requested_ltv:ratio(detail.recommendation.requested_ltv),
+    horizon:p12.m,base_coverage:p12.debt>1?ratio(p12.base/p12.debt):null,
+    pessimistic_coverage:p12.debt>1?ratio(p12.pess/p12.debt):null,
+    server_count:rows.length,servers:rows.sort((a,b)=>b.haircut-a.haircut||a.id-b.id).slice(0,8)};
+}
 function jurySnapshot(d, detail, now) {
   const gpu = d.servers.flatMap(s => s.gpus), temps = gpu.map(g => g.temp).filter(Number.isFinite);
   return {cards: gpu.length, market: detail.valuation.market, liquidation: detail.valuation.liquidation,
@@ -426,13 +463,14 @@ function jurySnapshot(d, detail, now) {
     max_temp: temps.length ? Math.max(...temps) : null,
     hot: gpu.filter(g => Number.isFinite(g.temp) && g.temp >= 85).length,
     mismatch: detail.equipment.mismatches.length, offline: d.servers.filter(s => d.telemetry_mode === "agent" && !isOnline(s, now)).length,
-    gap: detail.gap12 ? detail.gap12.max_gap : 0};
+    gap: detail.gap12 ? detail.gap12.max_gap : 0, impact: juryImpact(d, detail, now)};
 }
 R("POST", "/deals/([\\w-]+)/ai-analyze", "view", async (b, m) => {
   const d = getDeal(m[1], false), now = nowS(), det = dealDetail(d, now), rep = rulesReport(d, det, now);
+  const context = jurySnapshot(d, det, now); rep.impact = context.impact;
   if (window.CC_JURY_AI_ENABLED && window.CC_JURY_AI_ENABLED()) {
     try {
-      const result = await window.CC_JURY_AI(jurySnapshot(d, det, now), "Объясни риски и предложи действия аналитику.");
+      const result = await window.CC_JURY_AI(context, "Объясни финансовый риск, укажи проблемные серверы и действия аналитика.");
       rep.source = "ai"; rep.model = result.model;
       rep.ai_findings = [{severity:"info", title:"Комментарий модели", detail:result.answer}];
     } catch (e) { rep.ai_error = e.message; }

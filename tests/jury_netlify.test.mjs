@@ -78,3 +78,25 @@ test("Cost sensitivity does not mutate base valuation inputs",()=>{
   assert.equal(v.base.income,v.alt.income);
   assert.ok(Math.abs((v.alt.market-v.base.market)-(v.alt.cost-v.base.cost)*.3*.95)<.01);
 });
+
+test("Stress discounts do not double count and covenant/debt gaps are distinct",()=>{
+  const src=readFileSync(new URL("../demo/demo.js",import.meta.url),"utf8");
+  const a=src.indexOf("function juryImpact("),b=src.indexOf("function jurySnapshot(",a);
+  const d={telemetry_mode:"agent",servers:[{model:"H100",online:true,gpus:[{temp:91,serial:"a",actual_serial:"b"},{temp:90,serial:"c",actual_serial:"c"}]},{model:"H100",online:false,gpus:[{temp:91,serial:"d",actual_serial:"d"},{temp:60,serial:"e",actual_serial:"e"}]}]};
+  const detail={valuation:{market:4000000,liquidation_discount:.25,per_model:{H100:{cards:4,market:4000000}}},debt_now:2500000,forecast:{covenant:1.25,points:[{m:0,debt:2500000,base:4000000,pess:4000000},{m:12,debt:1000000,base:2000000,pess:900000}]},recommendation:{max_loan:2400000,requested_ltv:.625}};
+  const ctx={d,detail,isOnline:s=>s.online};
+  const x=runInNewContext(src.slice(a,b)+"\njuryImpact(d,detail,1)",ctx);
+  assert.equal(x.haircut,1500000);
+  assert.equal(x.exposed,4000000);
+  assert.equal(x.stressed_market,2500000);
+  assert.equal(x.stressed_liquidation,1875000);
+  assert.equal(x.debt_gap,625000);
+  assert.equal(x.covenant_gap,625000);
+  assert.equal(x.servers[1].max_temp,null);
+  assert.equal(x.servers[0].hot,2);
+  assert.equal(x.pessimistic_coverage,.9);
+  assert.equal(detail.valuation.market,4000000);
+  const clean=JSON.parse(JSON.stringify(x));
+  assert.equal(validate({snapshot:{...snapshot,impact:clean},question:"Тест"}).snapshot.impact.haircut,1500000);
+  assert.throws(()=>validate({snapshot:{...snapshot,impact:{...clean,servers:[{...clean.servers[0],serial:"secret"}]}},question:"Тест"}));
+});

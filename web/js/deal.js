@@ -250,6 +250,17 @@ function uploadModal(D, done) {
 function aiTab(D) {
   const el = $("#dt"), id = D.id, RISK = { low: "Низкий риск", medium: "Средний риск", high: "Высокий риск" };
   const find = x => `<div class="find"><span class="sv ${x.severity}"></span><div><b>${esc(x.title)}${x.server ? ` — ${esc(x.server)}${x.gpu != null ? ", GPU " + x.gpu : ""}` : ""}</b><span>${esc(x.detail || "")}</span></div></div>`;
+  const impactPanel = x => {
+    const f=n=>n==null?"—":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(n);
+    const cash=n=>f(n/1e6)+" млн ₽";
+    const metric=(label,value)=>'<div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px"><div class="muted" style="font-size:12px">'+label+'</div><b style="font-size:20px">'+value+'</b></div>';
+    return '<div class="info" style="margin:18px 0;padding:16px"><h2 style="font-size:17px;margin:0 0 10px">Финансовый стресс-тест</h2><div class="grid2" style="gap:8px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">'+
+    metric("Затронуто GPU",f(x.affected))+metric("Стоимость под риском",cash(x.exposed))+metric("Стресс-снижение оценки",cash(x.haircut))+metric("Ликвидационная стоимость после стресса",cash(x.stressed_liquidation))+metric("Непокрытый долг при стрессе",cash(x.debt_gap))+metric("Доп. залог до ковенанта",cash(x.covenant_gap))+'</div>'+
+    '<p style="font-size:13px;margin:12px 0 4px">Сценарные допущения: подмена −100%, нет связи −20%, перегрев −10% (не складываются). Дополнительные дисконты к текущей оценке; не фактические потери и не LGD.</p>'+
+    '<p style="font-size:13px">Покрытие через '+f(x.horizon)+' мес. (без нового стресса): базовое '+f(x.base_coverage)+' / пессимистичное '+f(x.pessimistic_coverage)+'.</p>'+
+    '<h2 style="font-size:15px;margin-top:12px">Серверы (до 8 по величине стресс-снижения)</h2>'+
+    x.servers.map(s=>'<div style="border-top:1px solid var(--line);padding:8px 0;font-size:13px"><b>Сервер '+String(s.id)+' · '+esc(s.model)+'</b> · '+s.cards+' GPU<br>Перегрев: '+s.hot+' · Подмена: '+s.mismatch+' · Связь: '+(s.online===null?"нет данных":s.online?"есть":"нет")+'<br>Макс. t: '+(s.max_temp===null?"—":f(s.max_temp)+" °C")+' · Стресс-снижение: '+cash(s.haircut)+'</div>').join("")+'</div>';
+  };
   const draw = r => {
     const oldChat = $("#jury-chat-card", el);
     const oldInput = oldChat && $("#qq", oldChat);
@@ -259,12 +270,13 @@ function aiTab(D) {
       ${r ? `<div class="row" style="margin-bottom:12px"><span class="pill ${r.risk}">${RISK[r.risk]}</span><span class="muted" style="font-size:14px">${r.source === "ai" ? "модель " + esc(r.model) : "правила (ИИ не подключён)"} · ${fdt(r.ts)}</span></div><p style="margin:0 0 14px;font-size:17px">${esc(r.summary)}</p>
       ${r.ai_error ? `<div class="info warn" style="padding:12px 16px;font-size:14px">ИИ недоступен: ${esc(r.ai_error)}. Показаны результаты правил.</div>` : ""}
       ${r.findings.map(find).join("") || '<p class="muted">Замечаний нет.</p>'}
+      ${r.impact ? impactPanel(r.impact) : ""}
       ${r.ai_findings?.length ? `<h2 style="font-size:17px;margin:20px 0 6px">Дополнительно от ИИ</h2><p class="muted" style="font-size:13px;margin:0 0 10px">Замечания модели сверх правил. Замечания правил выше показываются всегда, ответ модели их не убирает и риск не снижает.</p>${r.ai_findings.map(find).join("")}` : ""}
       ${r.recommendations?.length ? `<h2 style="font-size:17px;margin:20px 0 6px">Рекомендации</h2><ul style="margin:0;padding-left:20px">${r.recommendations.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}` : `<p class="muted">Анализ ещё не запускался.</p>`}
       ${window.CC_JURY ? `<div class="info" style="margin:20px 0 0;padding:14px 18px;font-size:14px">Режим ИИ переключается в верхней панели демо. Используйте только синтетические данные.</div>` : D.ai_ready ? "" : `<div class="info warn" style="margin:20px 0 0;padding:14px 18px;font-size:14px">Подключите модель в <a href="#/settings">настройках</a> — она будет разбирать телеметрию вместе с правилами.</div>`}</div>
      <div class="card" id="jury-chat-card" style="padding:34px"><h2>Спросить ИИ о сделке</h2><div class="chat"><div class="msgs" id="msgs"><div class="msg a">Задайте вопрос по залогу: например, «какие серверы вызывают опасения?» или «что будет с покрытием через год?»</div></div>
       <div class="row" style="align-items:flex-start"><textarea class="inp" id="qq" rows="2" maxlength="${window.CC_JURY ? 240 : 2000}" aria-label="Ваш вопрос об обеспечении" placeholder="Ваш вопрос" autocomplete="off" spellcheck="true" style="flex:1;min-width:0;min-height:84px;height:auto;padding:12px 16px;resize:vertical;user-select:text;-webkit-user-select:text;color:#101827"></textarea><button type="button" class="btn primary" id="ask">Спросить</button></div>
-      <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:12px">${["Какие риски у сделки?", "Как изменится покрытие через год?", "Что делать при перегреве GPU?"].map(q=>`<button type="button" class="btn sm" data-ai-question="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:12px">${["Какие риски у сделки?", "Как изменится покрытие через год?", "Что делать при перегреве GPU?", "Сколько обеспечения нужно при стрессе?"].map(q=>`<button type="button" class="btn sm" data-ai-question="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>
       ${can("reassess") ? `<h2 style="font-size:17px;margin:34px 0 8px">Демонстрация инцидентов</h2><p class="muted" style="font-size:14px;margin:0 0 12px">Имитирует событие на серверах заёмщика — мониторинг создаст уведомление, ИИ проанализирует ситуацию.</p>
       <div class="row">${[["overheat", "Перегрев"], ["swap", "Подмена карты"], ["offline", "Обрыв связи"], ["reset", "Сбросить"]].map(([k, t]) => `<button class="btn sm" data-inc="${k}">${t}</button>`).join("")}</div>` : ""}</div></div>`;
     $("#run").onclick = async e => { e.target.disabled = true; e.target.textContent = "Анализируем…"; try { draw(await api(`/deals/${id}/ai-analyze`, { body: {} })); } catch (er) { toast(er.message, true); e.target.disabled = false; e.target.textContent = "Запустить анализ"; } };

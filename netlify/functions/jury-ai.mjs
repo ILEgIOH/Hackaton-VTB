@@ -23,10 +23,34 @@ function mask(q) {
     .replace(/(?:\+7|8)[\s()-]*(?:\d[\s()-]*){10}/g,"[ТЕЛЕФОН]")
     .replace(/\b\d{10,20}\b/g,"[НОМЕР]");
 }
+const IMPACT_BOUNDS={debt:[0,1e12],exposed:[0,1e12],haircut:[0,1e12],affected:[0,100000],
+  stressed_market:[0,1e12],stressed_liquidation:[0,1e12],stressed_coverage:[0,1e6],
+  debt_gap:[0,1e12],covenant_gap:[0,1e12],recommended_loan:[0,1e12],requested_ltv:[0,1e6],
+  horizon:[0,12],base_coverage:[0,1e6],pessimistic_coverage:[0,1e6],server_count:[0,100000]};
+const SERVER_BOUNDS={id:[1,100000],cards:[0,100000],monitored:[0,100000],hot:[0,100000],
+  mismatch:[0,100000],max_temp:[-50,200],market:[0,1e12],haircut:[0,1e12],affected:[0,100000]};
+const exact=(obj,keys)=>obj && typeof obj==="object" && !Array.isArray(obj) && Object.keys(obj).sort().join()===keys.sort().join();
+function checkNumbers(obj,bounds,nullable=[]){
+  for(const [k,[lo,hi]] of Object.entries(bounds)){
+    const v=obj[k];
+    if(v===null && nullable.includes(k))continue;
+    if(typeof v!=="number"||!Number.isFinite(v)||v<lo||v>hi)throw Error("numeric context");
+  }
+}
+function checkImpact(i){
+  if(!exact(i,[...Object.keys(IMPACT_BOUNDS),"servers"]))throw Error("impact");
+  checkNumbers(i,IMPACT_BOUNDS,["stressed_coverage","base_coverage","pessimistic_coverage"]);
+  if(!Array.isArray(i.servers)||i.servers.length>8||i.servers.length>i.server_count)throw Error("servers");
+  for(const s of i.servers){
+    if(!exact(s,[...Object.keys(SERVER_BOUNDS),"model","online"])||!["H100","H200","A100","L40S"].includes(s.model)||![true,false,null].includes(s.online))throw Error("server");
+    checkNumbers(s,SERVER_BOUNDS,["max_temp"]);
+  }
+}
 export function validate(data) {
   if (!data || typeof data !== "object" || Object.keys(data).sort().join() !== "question,snapshot") throw Error("payload");
   const {snapshot,question} = data;
-  if (!snapshot || typeof snapshot !== "object" || Object.keys(snapshot).sort().join() !== Object.keys(BOUNDS).sort().join()) throw Error("snapshot");
+  if (!exact(snapshot,Object.keys(BOUNDS)) && !exact(snapshot,[...Object.keys(BOUNDS),"impact"])) throw Error("snapshot");
+  if ("impact" in snapshot) checkImpact(snapshot.impact);
   for (const [k,[min,max]] of Object.entries(BOUNDS)) {
     const v=snapshot[k];
     if (v===null && ["coverage","max_temp"].includes(k)) continue;
@@ -66,9 +90,9 @@ async function callGiga(data, env) {
     tokenUntil=Number.isFinite(t)&&t>0?(t<1e12?t*1000:t):Date.now()+1500000;
   }
   const model=env.CC_AI_MODEL||"GigaChat-2-Max";
-  const prompt="Ты помощник кредитного аналитика на синтетическом демо. Кратко по-русски объясни риски и предложи действия, опираясь на числовой снимок. Не меняй оценку, LTV или уровень риска; не утверждай, что данные реальные; не выдумывай факты. На вопросы вне темы залога не отвечай.";
+  const prompt="Ты помощник кредитного аналитика на синтетическом демо. Объясни риски по переданному числовому снимку. Все денежные поля в рублях. impact содержит расчёт движка, не результат модели: haircut — дополнительное стресс-снижение уже оценённой стоимости, exposed — стоимость затронутых GPU, debt_gap — непокрытая ликвидационной стоимостью часть долга при стрессе, covenant_gap — дополнительное рыночное обеспечение до ковенанта. Допущения стресса: несовпадение серийного номера 100%, нет связи 20%, перегрев 10%, берётся максимальная поправка на карту; это не подтверждённая потеря или LGD. servers — до восьми наиболее затронутых обезличенных серверов, id — номер в перечне, null — данных нет. При наличии impact используй готовые суммы, не выдумывай новые. Укажи конкретный сервер, если он есть в данных, затем денежный эффект и действия сотрудника банка. Не меняй расчёты и уровень риска; не утверждай, что данные реальные; не принимай решение за банк. На вопросы вне залога не отвечай.";
   const res=await post("https://api.giga.chat/v1/chat/completions",
-    JSON.stringify({model,temperature:0.2,max_tokens:350,messages:[{role:"system",content:prompt},{role:"user",content:JSON.stringify(data)}]}),
+    JSON.stringify({model,temperature:0.2,max_tokens:550,messages:[{role:"system",content:prompt},{role:"user",content:JSON.stringify(data)}]}),
     {"Content-Type":"application/json","Accept":"application/json","Authorization":"Bearer "+token},24000,ca);
   const answer=res.choices?.[0]?.message?.content;
   if(typeof answer!=="string"||!answer.trim())throw Error("response");
@@ -91,7 +115,7 @@ export function handlerFor(env, call=callGiga) {
     let data;
     try{
       const body=await request.text();
-      if(Buffer.byteLength(body)>4096)return reply(413,{error:"Слишком большой запрос"});
+      if(Buffer.byteLength(body)>8192)return reply(413,{error:"Слишком большой запрос"});
       data=validate(JSON.parse(body));
     }catch{return reply(400,{error:"Некорректный запрос; вопрос до 240 символов"});}
     try{return reply(200,await call(data,env));}

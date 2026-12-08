@@ -21,7 +21,7 @@ from compute_collateral import ai, security
 ROOT = Path(__file__).resolve().parent
 MODELS = {"H100", "H200", "A100", "L40S"}
 FIELDS = {"new", "secondary", "world", "rent"}
-MAX_BODY = 4096
+MAX_BODY = 8192
 MAX_ANSWER = 4000
 
 
@@ -81,12 +81,46 @@ BOUNDS = {"cards": (0, 100000), "market": (0, 1e12), "liquidation": (0, 1e12),
           "hot": (0, 100000), "mismatch": (0, 100000), "offline": (0, 100000), "gap": (0, 1e12)}
 
 
+IMPACT_BOUNDS = {"debt":(0,1e12),"exposed":(0,1e12),"haircut":(0,1e12),"affected":(0,100000),
+    "stressed_market":(0,1e12),"stressed_liquidation":(0,1e12),"stressed_coverage":(0,1e6),
+    "debt_gap":(0,1e12),"covenant_gap":(0,1e12),"recommended_loan":(0,1e12),"requested_ltv":(0,1e6),
+    "horizon":(0,12),"base_coverage":(0,1e6),"pessimistic_coverage":(0,1e6),"server_count":(0,100000)}
+SERVER_BOUNDS = {"id":(1,100000),"cards":(0,100000),"monitored":(0,100000),"hot":(0,100000),
+    "mismatch":(0,100000),"max_temp":(-50,200),"market":(0,1e12),"haircut":(0,1e12),"affected":(0,100000)}
+
+
+def check_numbers(obj, bounds, nullable=()):
+    for key, (lo, hi) in bounds.items():
+        val = obj[key]
+        if val is None and key in nullable:
+            continue
+        if type(val) not in (int,float) or not math.isfinite(val) or not lo <= val <= hi:
+            raise ValueError("Invalid numeric context")
+
+
+def check_impact(impact):
+    if not isinstance(impact,dict) or set(impact) != set(IMPACT_BOUNDS) | {"servers"}:
+        raise ValueError("Invalid impact")
+    check_numbers(impact,IMPACT_BOUNDS,("stressed_coverage","base_coverage","pessimistic_coverage"))
+    rows = impact["servers"]
+    if not isinstance(rows,list) or len(rows) > 8 or len(rows) > impact["server_count"]:
+        raise ValueError("Invalid servers")
+    for row in rows:
+        if not isinstance(row,dict) or set(row) != set(SERVER_BOUNDS) | {"model","online"}:
+            raise ValueError("Invalid server")
+        if row["model"] not in MODELS or (row["online"] is not None and type(row["online"]) is not bool):
+            raise ValueError("Invalid server type")
+        check_numbers(row,SERVER_BOUNDS,("max_temp",))
+
+
 def validate_payload(payload: dict) -> tuple[dict, str]:
     if not isinstance(payload, dict) or set(payload) != {"snapshot", "question"}:
         raise ValueError("Invalid request")
     snapshot, question = payload["snapshot"], payload["question"]
-    if not isinstance(snapshot, dict) or set(snapshot) != set(BOUNDS):
+    if not isinstance(snapshot, dict) or set(snapshot) not in (set(BOUNDS), set(BOUNDS) | {"impact"}):
         raise ValueError("Invalid snapshot")
+    if "impact" in snapshot:
+        check_impact(snapshot["impact"])
     for key, (lo, hi) in BOUNDS.items():
         value = snapshot[key]
         if value is None and key in ("coverage", "max_temp"):
@@ -140,11 +174,8 @@ def provider_config() -> tuple[dict, str] | None:
 
 
 def call_model(cfg: dict, snapshot: dict, question: str) -> str:
-    prompt = ("Ты помощник кредитного аналитика на синтетическом демо. "
-              "Кратко по-русски объясни риски и предложи действия сотрудника, опираясь только на числовой снимок. "
-              "Не меняй оценку, LTV или уровень риска; не утверждай, что данные реальные; "
-              "не выдумывай факты. Если вопрос не относится к залогу, откажись.")
-    body = {"model": cfg["model"], "temperature": 0.2, "max_tokens": 350,
+    prompt = "Ты помощник кредитного аналитика на синтетическом демо. Объясни риски по переданному числовому снимку. Все денежные поля в рублях. impact содержит расчёт движка, не результат модели: haircut — дополнительное стресс-снижение уже оценённой стоимости, exposed — стоимость затронутых GPU, debt_gap — непокрытая ликвидационной стоимостью часть долга при стрессе, covenant_gap — дополнительное рыночное обеспечение до ковенанта. Допущения стресса: несовпадение серийного номера 100%, нет связи 20%, перегрев 10%, берётся максимальная поправка на карту; это не подтверждённая потеря или LGD. servers — до восьми наиболее затронутых обезличенных серверов, id — номер в перечне, null — данных нет. При наличии impact используй готовые суммы, не выдумывай новые. Укажи конкретный сервер, если он есть в данных, затем денежный эффект и действия сотрудника банка. Не меняй расчёты и уровень риска; не утверждай, что данные реальные; не принимай решение за банк. На вопросы вне залога не отвечай."
+    body = {"model": cfg["model"], "temperature": 0.2, "max_tokens": 550,
             "messages": [{"role": "system", "content": prompt},
                          {"role": "user", "content": json.dumps({"snapshot": snapshot, "question": question}, ensure_ascii=False)}]}
     bearer = ai._bearer(cfg)  # Existing GigaChat OAuth or OpenAI-compatible authentication.
