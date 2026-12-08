@@ -85,11 +85,11 @@ const cardWear = (deal, s, g, now) => (!deal.telemetry_mode || deal.telemetry_mo
 function dealWear(deal, now) { const ws = deal.servers.flatMap(s => s.gpus.map(g => cardWear(deal, s, g, now))); return ws.length ? ws.reduce((a, b) => a + b, 0) / ws.length : NO_TEL; }
 const serverWear = (deal, s, now) => s.gpus.length ? s.gpus.reduce((a, g) => a + cardWear(deal, s, g, now), 0) / s.gpus.length : NO_TEL;
 function incomePerCard(m) { const year = m.rent * 8760 * m.util; let t = 0; for (let i = 0; i < 3; i++) t += year * Math.pow(.7, i) / Math.pow(1.22, i + 1); return t; }
-function valuation(deal, now) {
+function valuation(deal, now, costOverrides = {}) {
   now = now || nowS(); const counts = {}; deal.servers.forEach(s => counts[s.model] = (counts[s.model] || 0) + s.gpus.length);
   const wear = dealWear(deal, now); let cost = 0, comp = 0, inc = 0; const per = {}, low = [];
   for (const [model, n] of Object.entries(counts)) {
-    const m = MODELS[model], c = n * m.new, lw = m.dealers < 3, cp = n * (lw ? m.world : m.secondary), ic = n * incomePerCard(m); if (lw) low.push(model);
+    const m = MODELS[model], c = n * (costOverrides[model] ?? m.new), lw = m.dealers < 3, cp = n * (lw ? m.world : m.secondary), ic = n * incomePerCard(m); if (lw) low.push(model);
     const w = lw ? LOW_W : WEIGHTS, bl = w.cost * c + w.comparative * cp + w.income * ic;
     per[model] = { cards: n, cost: c, comparative: cp, income: ic, weighted: bl, market: bl * (1 - wear) }; cost += c; comp += cp; inc += ic;
   }
@@ -451,6 +451,14 @@ window.CC_DEMO = async function (path, opts) {
   opts = opts || {}; const method = opts.body !== undefined ? "POST" : "GET", [p, qs] = path.split("?"), q = new URLSearchParams(qs || ""); await new Promise(r => setTimeout(r, 15));
   for (const [m, rx, perm, fn] of routes) { const mt = rx.exec(p); if (m === method && mt) { if (perm !== "pub") { if (!ME) throw err("Требуется вход", 401, { code: "auth" }); if (perm && !can(ME, perm)) throw err("Нет доступа к этому действию", 403, { code: "forbidden" }); } const body = opts.body instanceof Blob ? {} : (opts.body || {}); return JSON.parse(JSON.stringify(await fn(body, mt, opts, q))); } }
   throw err("Не найдено", 404);
+};
+// Read-only sensitivity: compare a sourced acquisition price without changing a deal or other valuation inputs.
+window.CC_JURY_COST_SCENARIO = function(unitPrice) {
+  if (!Number.isFinite(unitPrice) || unitPrice <= 0 || unitPrice > 100000000) throw err("Некорректная цена", 422);
+  const deal = getDeal("neurocluster", false), now = nowS();
+  const base = valuation(deal, now), alt = valuation(deal, now, {H100:unitPrice});
+  const result = v => { const r = recommend(forecast(deal, null, v), v.market); return {cost:v.cost,market:v.market,liquidation:v.liquidation,maxLoan:r.max_loan,ltv:r.ltv}; };
+  return {cards:base.cards,base:result(base),scenario:result(alt)};
 };
 window.CC_DEMO_SAMPLES = { template: TEMPLATE, smi: servers => smiCsv(servers) };
 

@@ -66,3 +66,15 @@ test("AI tab opens and binds all suggested questions",()=>{
   assert.equal(input.value,"Что делать?");
   assert.ok(input.focused);
 });
+
+test("Cost sensitivity does not mutate base valuation inputs",()=>{
+  const src=readFileSync(new URL("../demo/demo.js",import.meta.url),"utf8");
+  const a=src.indexOf("function valuation("), b=src.indexOf("function scenFactor(",a);
+  const ctx={MODELS:{H100:{new:3190000,dealers:9,secondary:2962500}},WEIGHTS:{cost:.3,comparative:.4,income:.3},LOW_W:{cost:.4,comparative:.25,income:.35},LIQ:.28,dealWear:()=>.05,incomePerCard:()=>2500000};
+  const v=runInNewContext(src.slice(a,b)+'\n({base:valuation({servers:[{model:"H100",gpus:Array(32)}]},1),alt:valuation({servers:[{model:"H100",gpus:Array(32)}]},1,{H100:3376935}),again:valuation({servers:[{model:"H100",gpus:Array(32)}]},1)})',ctx);
+  assert.equal(v.alt.cost,3376935*32);
+  assert.equal(v.base.cost,v.again.cost);
+  assert.equal(v.base.comparative,v.alt.comparative);
+  assert.equal(v.base.income,v.alt.income);
+  assert.ok(Math.abs((v.alt.market-v.base.market)-(v.alt.cost-v.base.cost)*.3*.95)<.01);
+});
