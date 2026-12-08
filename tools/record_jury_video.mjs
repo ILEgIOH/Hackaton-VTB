@@ -15,14 +15,31 @@ const context=await browser.newContext({viewport:{width:1600,height:900},recordV
 const page=await context.newPage();
 const video=page.video();
 const pause=ms=>page.waitForTimeout(ms);
-async function caption(title,sub){
- await page.evaluate(({title,sub})=>{
+async function caption(title){
+ await page.evaluate(title=>{
    let e=document.getElementById("recording-caption");
-   if(!e){e=document.createElement("div");e.id="recording-caption";e.style.cssText="position:fixed;bottom:0;left:0;right:0;z-index:2147483647;pointer-events:none;background:#08294f;color:white;padding:13px 30px 15px;font:18px/1.35 Arial,sans-serif;box-shadow:0 -4px 20px #0002";document.body.appendChild(e);}
+   if(!e){
+     e=document.createElement("div");
+     e.id="recording-caption";
+     e.style.cssText="position:fixed;right:26px;bottom:26px;z-index:2147483647;pointer-events:none;display:flex;align-items:center;gap:12px;max-width:340px;padding:12px 17px;border-radius:12px;background:#08294f;color:#fff;box-shadow:0 6px 24px #08294f33;border-left:4px solid #21b6bc;font:600 19px/1.3 Arial,sans-serif;opacity:0";
+     document.body.appendChild(e);
+   }
+   e.getAnimations().forEach(a=>a.cancel());
    e.replaceChildren();
-   const h=document.createElement("strong");h.textContent=title;h.style.cssText="display:block;font-size:23px;margin-bottom:3px";
-   const d=document.createElement("span");d.textContent=sub;e.append(h,d);
- },{title,sub});
+   const [number,...words]=title.split(" / ");
+   const n=document.createElement("span");
+   n.style.cssText="font-size:13px;font-weight:700;color:#9be2e4;letter-spacing:1px";
+   n.textContent=number;
+   const h=document.createElement("span");
+   h.textContent=words.join(" / ");
+   e.append(n,h);
+   e.animate([
+     {transform:"translateX(110%)",opacity:0,offset:0},
+     {transform:"translateX(0)",opacity:1,offset:.12},
+     {transform:"translateX(0)",opacity:1,offset:.86},
+     {transform:"translateX(110%)",opacity:0,offset:1}
+   ],{duration:3800,easing:"ease-in-out",fill:"both"});
+ },title);
 }
 async function click(sel){
  const el=page.locator(sel).first();await el.waitFor();await el.scrollIntoViewIfNeeded();
@@ -42,36 +59,36 @@ try{
    const c=document.createElement("div");c.style.cssText="position:fixed;left:0;top:0;width:17px;height:17px;border-radius:100%;border:3px solid #fff;background:#078f97;box-shadow:0 0 0 2px #078f97;z-index:2147483646;pointer-events:none;transform:translate(-50%,-50%);opacity:0";document.body.append(c);
    document.addEventListener("mousemove",e=>{c.style.left=e.clientX+"px";c.style.top=e.clientY+"px";c.style.opacity="1";});
  });
- await caption("01 / Портфель GPU-залогов","Резервная запись • синтетические сделки • проверенный релиз 289b28f");
+ await caption("01 / Портфель залогов");
  await pause(10000);
  await click('[data-id="neurocluster"]');await page.locator("#h-ltv").waitFor();
- await caption("02 / Оценка залога и кредитный лимит","Три метода оценки, прогноз обесценения и рекомендуемый LTV с учётом ковенанта.");
+ await caption("02 / Оценка и LTV");
  await pause(12000);
  await scrollTo(".chartpanel");await pause(10000);
  await click('[data-tab="equipment"]');
  await page.getByText("Серийные номера",{exact:true}).first().waitFor();
- await caption("03 / Мониторинг оборудования","32 GPU H100: сверка серийных номеров, температура, загрузка, наработка.");
+ await caption("03 / Мониторинг GPU");
  await pause(10000);
  await click('[data-tab="ai"]');await page.locator("#qq").waitFor();
- await caption("04 / Инцидент: подмена GPU","Симулируем несовпадение серийного номера. Система обнаруживает проблему.");
+ await caption("04 / Симуляция подмены");
  await click('[data-inc="swap"]');await pause(3000);
  await click("#run");await page.getByText("Финансовый стресс-тест",{exact:true}).waitFor();
- await caption("05 / Расчёт финансовых последствий","Детерминированный стресс-тест: стоимость под риском, дефицит покрытия и дополнительный залог.");
+ await caption("05 / Стресс-тест");
  await scrollTo(".info:has(h2:text-is('Финансовый стресс-тест'))").catch(async()=>{await page.getByText("Финансовый стресс-тест",{exact:true}).evaluate(el=>el.scrollIntoView({block:"start"}));});
  await pause(14000);
  const d=await page.evaluate(()=>window.CC_DEMO("/deals/neurocluster"));
  assert.equal(d.ai_report.impact.affected,1);
- await caption("06 / Резервный режим аналитики","Без доступа к внешнему API работают правила мониторинга. Это не ответ GigaChat.");
+ await caption("06 / Анализ по правилам");
  await page.locator("#qq").fill("Какие риски у сделки?");
  await click("#ask");await page.locator("#msgs").getByText(/Демо-режим/).waitFor();
  await scrollTo("#jury-chat-card");await pause(13000);
  await page.evaluate(()=>location.hash="#/market");await page.locator("#jury-quote").waitFor();
- await caption("07 / Рыночные источники","Предложения поставщиков отделены от модельных допущений.");
+ await caption("07 / Рыночные источники");
  await scrollTo("#jury-quote");await page.locator("#jury-quote").selectOption("1");await pause(10000);
  await page.evaluate(()=>location.hash="#/deal/neurocluster");await page.locator("#exp").waitFor();
  await click("#exp");await click('.modal-ov [data-a="ok"]');await page.locator("iframe#fr").waitFor();
  await page.frameLocator("iframe#fr").getByRole("heading",{name:"Заключение об оценке залога"}).waitFor();
- await caption("08 / Заключение кредитного аналитика","Предпросмотр документа. Решение о кредите остаётся за сотрудником банка.");
+ await caption("08 / Предпросмотр заключения");
  await pause(12000);
  console.log("RECORDING_OK",JSON.stringify({market:d.detail.valuation.market,impact:d.ai_report.impact.haircut}));
 }finally{
