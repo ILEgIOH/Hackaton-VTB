@@ -111,11 +111,21 @@ test("Jury browser: isolated sessions, valuation, market, incidents, AI fallback
       await post("/deals/"+created.id+"/loan",{amount:1000000,term:36,rate:18,covenant:1.25,schedule:"annuity",issue_date:new Date().toISOString().slice(0,10)});
       return created.id;
     });
-    await a.waitForFunction(async id=>(await window.CC_DEMO("/deals/"+id+"/calc")).done,newId,{timeout:15000});
+    const deadline=Date.now()+15000;
+    let calc=await get(a,"/deals/"+newId+"/calc");
+    while(calc.done!==true && Date.now()<deadline){
+      await new Promise(resolve=>setTimeout(resolve,100));
+      calc=await get(a,"/deals/"+newId+"/calc");
+    }
+    assert.equal(calc.done,true,"valuation must complete before checking portfolio");
     const created=await get(a,"/deals/"+newId);
+    assert.equal(created.status,"active");
     assert.equal(created.detail.equipment.code,"nodata");
     assert.ok(created.detail.valuation.market>0);
-    assert.equal((await get(a,"/portfolio")).rows.length,(await get(b,"/portfolio")).rows.length+1);
+    const pa=await get(a,"/portfolio"),pb=await get(b,"/portfolio");
+    assert.ok(pa.rows.some(r=>r.id===newId));
+    assert.ok(!pb.rows.some(r=>r.id===newId));
+    assert.equal(pa.rows.length,pb.rows.length+1);
     a.once("dialog",d=>d.accept());
     await a.getByRole("button",{name:"Сбросить демо",exact:true}).click();
     await login(a);
