@@ -100,3 +100,23 @@ test("Stress discounts do not double count and covenant/debt gaps are distinct",
   assert.equal(validate({snapshot:{...snapshot,impact:clean},question:"Тест"}).snapshot.impact.haircut,1500000);
   assert.throws(()=>validate({snapshot:{...snapshot,impact:{...clean,servers:[{...clean.servers[0],serial:"secret"}]}},question:"Тест"}));
 });
+
+test("LTV respects covenant, cap and zero collateral",()=>{
+  const src=readFileSync(new URL("../demo/demo.js",import.meta.url),"utf8");
+  const a=src.indexOf("function recommend("),b=src.indexOf("const halfYear",a);
+  const fc={amount:60e6,covenant:1.25,points:[{debt:60e6,pess:72e6,pess_liq:51.84e6},{debt:0,pess:1e6,pess_liq:720000}]};
+  const ctx={fc,LTV_CAP:.75};
+  const x=runInNewContext(src.slice(a,b)+"\n[recommend(fc,100e6),recommend(fc,100e6,'pess','liquidation'),recommend(fc,0)]",ctx);
+  assert.equal(x[0].max_loan,57.6e6);
+  assert.equal(x[1].max_loan,41.472e6);
+  assert.equal(x[2].max_loan,0);
+});
+test("Loan validation rejects malformed inputs and preserves unspecified schedule",()=>{
+  const src=readFileSync(new URL("../demo/demo.js",import.meta.url),"utf8");
+  const a=src.indexOf("const LIMITS ="),b=src.indexOf("const needPerm",a);
+  const ctx={todayIso:()=>"2026-12-08",err:(msg,status,extra)=>Object.assign(Error(msg),extra),good:{amount:60000000,term:36,rate:18,issue_date:"2027-01-01"}};
+  const validateLoan=runInNewContext(src.slice(a,b)+"\nvalidateLoan",ctx);
+  for(const bad of [{amount:"60000000abc"},{term:36.7},{issue_date:"2027-02-31"},{schedule:"invalid"}])assert.throws(()=>validateLoan({...ctx.good,...bad},true,1.25));
+  assert.equal(validateLoan(ctx.good,true,1.25).term,36);
+  assert.equal(validateLoan(ctx.good,false,1.25).schedule,undefined);
+});

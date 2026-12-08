@@ -61,12 +61,13 @@ def validate_loan(b: dict, today: date | None = None, need_date=True) -> dict:
                          "covenant": "Ковенант от 1,00 до 2,00"}[key]
             return None
         return v
-    loan["amount"], loan["term"], loan["rate"] = num("amount", float), num("term", lambda x: int(float(x))), num("rate", float)
+    loan["amount"], loan["term"], loan["rate"] = num("amount", float), num("term", int), num("rate", float)
     if "covenant" in b or need_date:
         loan["covenant"] = num("covenant", float) if "covenant" in b else engine.TH["covenant"]
-    loan["schedule"] = b.get("schedule", "annuity")
-    if loan["schedule"] not in ("annuity", "differentiated"):
-        errs["schedule"] = "Неизвестный график"
+    if "schedule" in b or need_date:
+        loan["schedule"] = b.get("schedule", "annuity")
+        if loan["schedule"] not in ("annuity", "differentiated"):
+            errs["schedule"] = "Неизвестный график"
     if need_date:
         try:
             d = date.fromisoformat(str(b.get("issue_date")))

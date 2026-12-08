@@ -96,11 +96,14 @@ def deal_wear(deal: dict, now: float | None = None) -> float:
 # ---------- оценка ----------
 
 RENT_DECAY, DISCOUNT, SERVICE_YEARS = 0.30, 0.22, 3
+OPERATING_MARGIN = 0.70  # Illustrative operating cash flow share; requires calibration.
 
 
-def income_per_card(m: dict) -> float:
-    """Доход от аренды за оставшийся срок службы: ставка × 8760 × загрузка, ставки падают на 30 % в год, дисконт 22 %."""
-    year = m["rent"] * 8760 * m["util"]
+def income_per_card(m: dict, margin: float = OPERATING_MARGIN) -> float:
+    """Условный операционный поток после расходов; маржа — сценарное допущение."""
+    if not 0 <= margin <= 1:
+        raise ValueError("Invalid operating margin")
+    year = m["rent"] * 8760 * m["util"] * margin
     return sum(year * (1 - RENT_DECAY) ** t / (1 + DISCOUNT) ** (t + 1) for t in range(SERVICE_YEARS))
 
 
@@ -139,6 +142,7 @@ def valuation(deal: dict, now: float | None = None) -> dict:
         market=market, liquidation=market * (1 - LIQUIDATION_DISCOUNT),
         per_card=market / cards if cards else 0, cards=cards, per_model=per_model,
         low_data=low_data, weights=WEIGHTS, liquidation_discount=LIQUIDATION_DISCOUNT,
+        operating_margin=OPERATING_MARGIN,
     )
 
 
@@ -202,18 +206,17 @@ def pessimistic_gap(pts: list[dict]):
 
 
 def recommend_ltv(fc: dict, market: float, scen: str = "pess", basis: str = "market") -> dict:
-    """Наибольшая сумма, при которой в выбранном сценарии долг каждый месяц не выше стоимости залога.
+    """Наибольшая исходная сумма кредита при соблюдении ковенанта во все оставшиеся месяцы выбранного сценария.
     basis="liquidation": стоимость берётся ×0,72. LTV = сумма / текущая рыночная стоимость, не выше 75 %."""
     key = scen + ("_liq" if basis == "liquidation" else "")
     pts = fc["points"]
     covs = [p[key] / p["debt"] for p in pts if p["debt"] > 1]
-    min_cov = min(covs) if covs else 99.0
-    max_loan = fc["amount"] * min_cov
-    if market and max_loan > LTV_CAP * market:
-        max_loan = LTV_CAP * market
+    min_cov = min(covs) if covs else None
+    covenant = max(1.0, fc.get("covenant", 1.25))
+    max_loan = max(0.0, min(LTV_CAP * market, fc["amount"] * min_cov / covenant if min_cov is not None else 0.0))
     rec_ltv = max_loan / market if market else 0
     return dict(max_loan=max_loan, ltv=rec_ltv, requested_ltv=fc["amount"] / market if market else 0,
-                exceeds=fc["amount"] > max_loan + 1, min_pess_coverage=min_cov, headroom=max_loan - fc["amount"])
+                exceeds=fc["amount"] > max_loan + 1, min_pess_coverage=min_cov, covenant=covenant, headroom=max_loan - fc["amount"])
 
 
 def half_year_table(fc: dict) -> list[dict]:
@@ -258,10 +261,12 @@ def equipment_state(deal: dict, now: float) -> dict:
         label, code = "Подмена", "swap"
     elif offline:
         label, code = "Нет связи", "offline"
-    elif mode == "none" or not seen:
+    elif not mode or mode == "none" or not seen or not total:
         label, code = "Нет данных", "nodata"
+    elif matched < total:
+        label, code = "Частично подтверждено", "partial"
     else:
-        label, code = "На месте", "ok"
+        label, code = "Подтверждено по данным", "ok"
     silent = [dict(server=s["name"], cards=len(s["gpus"]), hours=silent_seconds(s, now) / 3600 if s.get("last_seen") else None,
                    last_seen=s.get("last_seen")) for s in deal["servers"] if s["name"] in offline]
     online_n = sum(1 for s in deal["servers"] if mode == "agent" and is_online(s, now))

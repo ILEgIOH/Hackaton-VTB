@@ -181,11 +181,11 @@ function wizStep4() {
   <div class="summary"><div><div class="l">Оборудование</div><div class="v">${p.cards} × ${esc(p.servers[0].model)}</div></div><div><div class="l">Где стоит</div><div class="v">${esc(w.form.location) || "—"}</div></div>
   <div><div class="l">Телеметрия</div><div class="v">${{ agent: "Агент на серверах", file: "Файл nvidia-smi", none: "Без телеметрии" }[w.mode]}</div></div><div><div class="l">Серийные номера</div><div class="v">${w.mode === "none" ? "не проверяются" : "сверяются с перечнем"}</div></div></div>
   <div class="foot"><button class="btn" id="back">Назад</button><button class="btn primary" id="go">Рассчитать оценку</button></div>`);
-  const f = $("#lf"), num = v => parseFloat(String(v).replace(/\s/g, "").replace(",", "."));
+  const f = $("#lf"), num = v => { const s=String(v).replace(/\s/g, "").replace(",", "."); return /^\d+(?:\.\d+)?$/.test(s)?Number(s):NaN; };
   const rules = { amount: [1e6, 5e8, "Введите сумму от 1 до 500 млн ₽"], term: [6, 60, "Срок от 6 до 60 месяцев"], rate: [1, 40, "Ставка от 1 до 40 % годовых"], covenant: [1, 2, "Ковенант от 1,00 до 2,00"] };
   const validate = () => {
     const errs = {};
-    for (const [k, [lo, hi, msg]] of Object.entries(rules)) { const v = num($(`[name="${k}"]`, f).value); if (!(v >= lo && v <= hi)) errs[k] = msg; }
+    for (const [k, [lo, hi, msg]] of Object.entries(rules)) { const v = num($(`[name="${k}"]`, f).value); if (!(v >= lo && v <= hi) || (k === "term" && !Number.isInteger(v))) errs[k] = k === "term" ? "Введите целое число месяцев от 6 до 60" : msg; }
     const d = $('[name="issue_date"]', f).value; if (!d) errs.issue_date = "Укажите дату выдачи"; else if (d < new Date().toISOString().slice(0, 10)) errs.issue_date = "Дата не может быть раньше сегодняшней";
     return errs;
   };

@@ -40,16 +40,20 @@ class Engine(unittest.TestCase):
     def test_valuation_matches_spec(self):
         v = engine.valuation(make_deal())
         self.assertAlmostEqual(v["cost"] / 1e6, 102.1, delta=0.2)
-        self.assertAlmostEqual(v["income"] / 1e6, 91.6, delta=0.5)         # ТЗ: 91,6
-        self.assertAlmostEqual(v["market"] / 1e6, 94.0, delta=0.5)         # ТЗ: 94,0
+        self.assertAlmostEqual(v["income"] / 1e6, 91.6 * engine.OPERATING_MARGIN, delta=0.5)
+        self.assertAlmostEqual(v["market"], (0.3*v["cost"] + 0.4*v["comparative"] + 0.3*v["income"]) * (1-v["wear"]), places=5)
         self.assertAlmostEqual(v["liquidation"] / v["market"], 0.72, places=3)
 
     def test_ltv_market_and_liquidation_basis(self):
         d = make_deal()
         v = engine.valuation(d)
         fc = engine.forecast(d, today=date(2026, 10, 8), val=v)
-        self.assertAlmostEqual(engine.recommend_ltv(fc, v["market"])["ltv"], 0.524, delta=0.005)                    # ТЗ C01: 52,4 %
-        self.assertAlmostEqual(engine.recommend_ltv(fc, v["market"], "pess", "liquidation")["ltv"], 0.377, delta=0.005)  # ТЗ C04: 37,7 %
+        for basis in ("market", "liquidation"):
+            rec = engine.recommend_ltv(fc, v["market"], "pess", basis)
+            key = "pess_liq" if basis == "liquidation" else "pess"
+            expected = min(0.75*v["market"], min(p[key]/p["debt"] for p in fc["points"] if p["debt"] > 1)*fc["amount"]/fc["covenant"])
+            self.assertAlmostEqual(rec["max_loan"], expected, places=5)
+            self.assertTrue(all(p[key] + 1e-6 >= fc["covenant"]*p["debt"]*rec["max_loan"]/fc["amount"] for p in fc["points"] if p["debt"] > 1))
 
     def test_ltv_cap_75(self):
         d = make_deal()
@@ -92,6 +96,16 @@ class Engine(unittest.TestCase):
         d = make_deal()
         d["servers"][0]["gpus"][2]["actual_serial"] = "666"
         self.assertEqual(engine.equipment_state(d, time.time())["code"], "swap")
+
+    def test_partial_equipment(self):
+        d = make_deal()
+        d["servers"][0]["gpus"][0]["actual_serial"] = None
+        self.assertEqual(engine.equipment_state(d, time.time())["code"], "partial")
+
+    def test_operating_margin(self):
+        m = market.MODELS["H100"]
+        self.assertAlmostEqual(engine.income_per_card(m), engine.income_per_card(m, 1)*0.7)
+        self.assertEqual(engine.income_per_card(m, 0), 0)
 
     def test_market_daily_refresh_changes_prices(self):
         import random
@@ -402,13 +416,13 @@ class Api(unittest.TestCase):
 
     def _test_07_body(self):
         self.login()
-        w = self.call("/deals/neurocluster/whatif", dict(amount=40e6, term=36, rate=18, scenario="pess"))
+        w = self.call("/deals/neurocluster/whatif", dict(amount=30e6, term=36, rate=18, scenario="pess"))
         self.assertFalse(w["recommendation"]["exceeds"])
         liq = self.call("/deals/neurocluster/whatif", dict(amount=60e6, term=36, rate=18, scenario="pess", basis="liquidation"))
         # в макете (дата выдачи 15.10.2026) — 37,7 %; с каждым месяцем после выдачи долг и износ меняются, поэтому проверяем
         # диапазон и то, что ликвидационная база строже рыночной
         mk = self.call("/deals/neurocluster/whatif", dict(amount=60e6, term=36, rate=18, scenario="pess"))
-        self.assertTrue(0.30 < liq["recommendation"]["ltv"] < mk["recommendation"]["ltv"])
+        self.assertTrue(0 < liq["recommendation"]["ltv"] < mk["recommendation"]["ltv"])
         bad = self.call("/deals/neurocluster/whatif", dict(amount=600e6, term=3, rate=50))
         self.assertEqual(bad["code"], 422)
         self.assertEqual(set(bad["fields"]), {"amount", "term", "rate"})

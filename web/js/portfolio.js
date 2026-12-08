@@ -1,6 +1,6 @@
 /* Портфель P01–P04 и рыночные данные M01–M02 */
 "use strict";
-const EQ_CLS = { ok: "ok", swap: "breach", offline: "near", nodata: "offline" };
+const EQ_CLS = { ok: "ok", swap: "breach", offline: "near", nodata: "offline", partial: "near" };
 
 async function viewPortfolio(query) {
   const p = await api("/portfolio"); BADGE = p.pending;

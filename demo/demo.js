@@ -84,7 +84,8 @@ const isSilent = (deal, s, now) => deal.telemetry_mode === "agent" && silentSec(
 const cardWear = (deal, s, g, now) => (!deal.telemetry_mode || deal.telemetry_mode === "none" || !hasTel(g) || isSilent(deal, s, now)) ? NO_TEL : gpuWear(g);
 function dealWear(deal, now) { const ws = deal.servers.flatMap(s => s.gpus.map(g => cardWear(deal, s, g, now))); return ws.length ? ws.reduce((a, b) => a + b, 0) / ws.length : NO_TEL; }
 const serverWear = (deal, s, now) => s.gpus.length ? s.gpus.reduce((a, g) => a + cardWear(deal, s, g, now), 0) / s.gpus.length : NO_TEL;
-function incomePerCard(m) { const year = m.rent * 8760 * m.util; let t = 0; for (let i = 0; i < 3; i++) t += year * Math.pow(.7, i) / Math.pow(1.22, i + 1); return t; }
+const OPERATING_MARGIN = .70; // Illustrative net operating cash flow share, not calibrated.
+function incomePerCard(m, margin = OPERATING_MARGIN) { if (!Number.isFinite(margin) || margin < 0 || margin > 1) throw Error('Invalid operating margin'); const year = m.rent * 8760 * m.util * margin; let t = 0; for (let i = 0; i < 3; i++) t += year * Math.pow(.7, i) / Math.pow(1.22, i + 1); return t; }
 function valuation(deal, now, costOverrides = {}) {
   now = now || nowS(); const counts = {}; deal.servers.forEach(s => counts[s.model] = (counts[s.model] || 0) + s.gpus.length);
   const wear = dealWear(deal, now); let cost = 0, comp = 0, inc = 0; const per = {}, low = [];
@@ -94,7 +95,7 @@ function valuation(deal, now, costOverrides = {}) {
     per[model] = { cards: n, cost: c, comparative: cp, income: ic, weighted: bl, market: bl * (1 - wear) }; cost += c; comp += cp; inc += ic;
   }
   const weighted = Object.values(per).reduce((a, p) => a + p.weighted, 0), market = weighted * (1 - wear), cards = Object.values(counts).reduce((a, b) => a + b, 0);
-  return { cost, comparative: comp, income: inc, weighted, wear, market, liquidation: market * (1 - LIQ), per_card: cards ? market / cards : 0, cards, per_model: per, low_data: low, liquidation_discount: LIQ };
+  return { cost, comparative: comp, income: inc, weighted, wear, market, liquidation: market * (1 - LIQ), per_card: cards ? market / cards : 0, cards, per_model: per, low_data: low, liquidation_discount: LIQ, operating_margin: typeof OPERATING_MARGIN === 'undefined' ? .70 : OPERATING_MARGIN };
 }
 function scenFactor(model, scen, m) {
   const s = MODELS[model].scen; if (scen === "opt") return Math.pow(1 - s.opt, m / 12); if (scen === "base") return Math.pow(1 - s.base, m / 12);
@@ -110,9 +111,10 @@ function forecast(deal, loan, val) {
 const coverage = (v, d) => d <= 1 ? null : v / d;
 function pessGap(pts) { const g = pts.filter(p => p.debt > 1 && p.pess < p.debt); if (!g.length) return null; return { first_month: g[0].m, first_date: g[0].date, months: g[g.length - 1].m - g[0].m + 1, max_gap: Math.max(...g.map(p => p.debt - p.pess)), last_date: g[g.length - 1].date }; }
 function recommend(fc, market, scen, basis) {
-  const key = (scen || "pess") + (basis === "liquidation" ? "_liq" : ""), covs = fc.points.filter(p => p.debt > 1).map(p => p[key] / p.debt), minCov = covs.length ? Math.min(...covs) : 99; let maxLoan = fc.amount * minCov;
-  if (market && maxLoan > LTV_CAP * market) maxLoan = LTV_CAP * market;
-  return { max_loan: maxLoan, ltv: market ? maxLoan / market : 0, requested_ltv: market ? fc.amount / market : 0, exceeds: fc.amount > maxLoan + 1, min_pess_coverage: minCov, headroom: maxLoan - fc.amount };
+  const key = (scen || "pess") + (basis === "liquidation" ? "_liq" : ""), covs = fc.points.filter(p => p.debt > 1).map(p => p[key] / p.debt), minCov = covs.length ? Math.min(...covs) : null;
+  const cv = Math.max(1, fc.covenant ?? 1.25);
+  const maxLoan = Math.max(0, Math.min(LTV_CAP * market, minCov === null ? 0 : fc.amount * minCov / cv));
+  return { max_loan: maxLoan, ltv: market ? maxLoan / market : 0, requested_ltv: market ? fc.amount / market : 0, exceeds: fc.amount > maxLoan + 1, min_pess_coverage: minCov, covenant: cv, headroom: maxLoan - fc.amount };
 }
 const halfYear = fc => fc.points.filter(p => p.m && p.m % 6 === 0).map(p => { const paid = p.debt <= 1; return { date: p.date, debt: p.debt, paid, base: paid ? null : p.base / p.debt, pess: paid ? null : p.pess / p.debt }; });
 const mismatches = deal => deal.servers.flatMap(s => s.gpus.filter(g => g.actual_serial && g.actual_serial !== g.serial).map(g => ({ server: s.name, gpu: g.idx, contract: g.serial, actual: g.actual_serial })));
@@ -120,7 +122,7 @@ const isOnline = (s, now) => !!s.last_seen && now - s.last_seen <= TH.offline_wa
 function equipmentState(deal, now) {
   const mism = mismatches(deal), mode = deal.telemetry_mode, offline = deal.servers.filter(s => mode === "agent" && !isOnline(s, now)).map(s => s.name);
   const all = deal.servers.flatMap(s => s.gpus), total = all.length, seen = all.filter(g => g.actual_serial).length, matched = all.filter(g => g.actual_serial === g.serial).length; let label, code;
-  if (mism.length) [label, code] = ["Подмена", "swap"]; else if (offline.length) [label, code] = ["Нет связи", "offline"]; else if (mode === "none" || !seen) [label, code] = ["Нет данных", "nodata"]; else [label, code] = ["На месте", "ok"];
+  if (mism.length) [label, code] = ["Подмена", "swap"]; else if (offline.length) [label, code] = ["Нет связи", "offline"]; else if (!mode || mode === "none" || !seen || !total) [label, code] = ["Нет данных", "nodata"]; else if (matched < total) [label, code] = ["Частично подтверждено", "partial"]; else [label, code] = ["Подтверждено по данным", "ok"];
   const silent = deal.servers.filter(s => offline.includes(s.name)).map(s => ({ server: s.name, cards: s.gpus.length, hours: s.last_seen ? silentSec(s, now) / 3600 : null, last_seen: s.last_seen }));
   return { code, label, mismatches: mism, offline, silent, online: deal.servers.filter(s => mode === "agent" && isOnline(s, now)).length, servers: deal.servers.length, total, matched, seen };
 }
@@ -320,9 +322,26 @@ function dealPayload(deal) {
 }
 const LIMITS = { amount: [1e6, 5e8, "Введите сумму от 1 до 500 млн ₽"], term: [6, 60, "Срок от 6 до 60 месяцев"], rate: [1, 40, "Ставка от 1 до 40 % годовых"], covenant: [1, 2, "Ковенант от 1,00 до 2,00"] };
 function validateLoan(b, needDate, covDefault) {
-  const f = {}, loan = {}; const num = (k, cast) => { const v = cast(String(b[k]).replace(/\s/g, "").replace(",", ".")); if (!Number.isFinite(v)) { f[k] = "Введите число"; return null; } const [lo, hi, msg] = LIMITS[k]; if (!(v >= lo && v <= hi)) { f[k] = msg; return null; } return v; };
-  loan.amount = num("amount", parseFloat); loan.term = num("term", x => Math.trunc(parseFloat(x))); loan.rate = num("rate", parseFloat); loan.covenant = ("covenant" in b) ? num("covenant", parseFloat) : covDefault; loan.schedule = b.schedule || "annuity";
-  if (needDate) { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.issue_date || ""))) f.issue_date = "Укажите дату выдачи"; else if (b.issue_date < todayIso()) f.issue_date = "Дата не может быть раньше сегодняшней"; else loan.issue_date = b.issue_date; }
+  const f = {}, loan = {};
+  const num = k => {
+    const raw = String(b[k] ?? "").replace(/\s/g, "").replace(",", ".");
+    const v = /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isFinite(v) || (k === "term" && !Number.isInteger(v))) { f[k] = k === "term" ? "Введите целое число месяцев" : "Введите число"; return null; }
+    const [lo, hi, msg] = LIMITS[k];
+    if (v < lo || v > hi) { f[k] = msg; return null; } return v;
+  };
+  loan.amount = num("amount"); loan.term = num("term"); loan.rate = num("rate");
+  loan.covenant = "covenant" in b ? num("covenant") : (covDefault ?? 1.25);
+  if ("schedule" in b || needDate) {
+    loan.schedule = b.schedule ?? "annuity";
+    if (!["annuity","differentiated"].includes(loan.schedule)) f.schedule = "Неизвестный график";
+  }
+  if (needDate) {
+    const raw = String(b.issue_date || ""), date = new Date(raw + "T00:00:00Z");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== raw) f.issue_date = "Укажите существующую дату выдачи";
+    else if (raw < todayIso()) f.issue_date = "Дата не может быть раньше сегодняшней";
+    else loan.issue_date = raw;
+  }
   if (Object.keys(f).length) throw err("Проверьте параметры кредита", 422, { fields: f }); return loan;
 }
 const needPerm = p => { if (!can(ME, p)) throw err("Нет доступа к этому действию", 403, { code: "forbidden" }); };
@@ -457,11 +476,11 @@ function juryImpact(d, detail, now) {
     server_count:rows.length,servers:rows.sort((a,b)=>b.haircut-a.haircut||a.id-b.id).slice(0,8)};
 }
 function jurySnapshot(d, detail, now) {
-  const gpu = d.servers.flatMap(s => s.gpus), temps = gpu.map(g => g.temp).filter(Number.isFinite);
+  const gpu = d.servers.flatMap(s => s.gpus), temps = d.servers.filter(s => d.telemetry_mode && d.telemetry_mode !== "none" && (d.telemetry_mode !== "agent" || isOnline(s,now))).flatMap(s => s.gpus).map(g=>g.temp).filter(Number.isFinite);
   return {cards: gpu.length, market: detail.valuation.market, liquidation: detail.valuation.liquidation,
     coverage: detail.coverage_now == null ? null : detail.coverage_now, covenant: detail.forecast.covenant,
     max_temp: temps.length ? Math.max(...temps) : null,
-    hot: gpu.filter(g => Number.isFinite(g.temp) && g.temp >= 85).length,
+    hot: temps.filter(t => t >= 85).length,
     mismatch: detail.equipment.mismatches.length, offline: d.servers.filter(s => d.telemetry_mode === "agent" && !isOnline(s, now)).length,
     gap: detail.gap12 ? detail.gap12.max_gap : 0, impact: juryImpact(d, detail, now)};
 }
