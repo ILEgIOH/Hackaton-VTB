@@ -42,23 +42,71 @@ async function viewPortfolio(query) {
 }
 
 /* ---------- рыночные данные ---------- */
+const MK_KIND = { new: "Новая карта у дилера", secondary: "Вторичный рынок России", world: "Вторичный рынок США и ЕС", rent: "Аренда за час" };
+const MK_FIELD = { new: "Новая карта", secondary: "Вторичный рынок", world: "Мировая цена", rent: "Аренда" };
 async function viewMarket() {
-  const M = await api("/market"), MAX = 4e6, pc = v => v / MAX * 100;
+  let M = await api("/market");
+  const MAX = 4e6, pc = v => Math.max(0, Math.min(100, v / MAX * 100));
   let open = null, sortKey = null, sortDir = 1;
   const rowsOf = () => sortKey ? [...M.rows].sort((a, b) => ((a[sortKey] ?? 0) - (b[sortKey] ?? 0)) * sortDir) : M.rows;
-  const src = r => { const s = r.sources, w = s.world; return `<div class="src"><b>Откуда цена ${esc(r.model)}</b>${s.dealers.map(d => `<div class="kv"><span>${esc(d.name)}</span><span class="num">${rub(d.price)}</span><span class="muted" style="font-size:13px">прайс от ${dmy(d.price_date)}</span></div>`).join("")}
-    <div class="kv"><span>Вторичный рынок США и ЕС</span><span class="num">${int(w.usd).toLocaleString("ru-RU")} $ → ${rub(w.rub)}</span><span class="muted" style="font-size:13px">медиана ${w.deals} сделок, курс ЦБ ${nf(M.cbr_rate, 2)}, наценка ${Math.round(w.markup * 100)} %</span></div></div>`; };
-  const draw = () => {
-    $("#chart").innerHTML = M.rows.map(r => `<div class="mkblock"><div class="mkrow" data-m="${r.key}" style="cursor:pointer"><div><div class="nm">${esc(r.model)}</div>${r.low_data ? '<div class="warnl"><i class="dot near"></i>Мало данных</div>' : ""}</div>
-      <div class="rng"><div class="ax"></div><span class="lb" style="left:${pc(r.low)}%">${nf(r.low / 1e6, 2)}</span><span class="lb" style="left:${pc(r.high)}%">${nf(r.high / 1e6, 2)}</span><div class="sp ${r.low_data ? "dash" : ""}" style="left:${pc(r.low)}%;width:${pc(r.high) - pc(r.low)}%"></div><div class="md" style="left:${pc(r.median)}%"></div><div class="wd" style="left:${pc(r.world)}%"></div></div>
-      <div class="muted">${r.low_data ? `Только ${r.dealers} ${plural(r.dealers, "дилер", "дилера", "дилеров")}. Оценка по мировым ценам, точность ±${Math.round(r.accuracy * 100)} %` : `Разница ${r.spread} % между ${r.dealers} дилерами`}</div></div>${open === r.key ? src(r) : ""}</div>`).join("");
-    $("#mt").innerHTML = rowsOf().map(r => `<tr><td><b style="font-size:18px">${esc(r.model)}</b></td><td class="r num">${rub(r.median)}</td><td class="r num">${rub(r.world)}</td><td class="r num">${rub(r.rent)}</td><td class="r num">${Math.round(r.markup * 100)} %</td><td class="r num">${r.dealers}</td><td class="r num ${r.low_data ? "amber" : ""}"><b>±${Math.round(r.accuracy * 100)} %</b></td></tr>`).join("");
-    $$("#mh th[data-s]").forEach(th => th.textContent = th.dataset.t + (sortKey === th.dataset.s ? (sortDir > 0 ? " ↑" : " ↓") : ""));
+  const price = o => o.currency === "USD" ? `${nf(o.price, 0)} $` : rub(o.price);
+  const srcLink = o => o.url ? `<a href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">${esc(o.source)}</a>` : esc(o.source);
+  const refTag = '<span class="amber" style="background:var(--amber-bg);padding:1px 6px;border-radius:6px;font-size:13px">справочно</span>';
+  const src = r => {
+    const groups = Object.keys(MK_KIND).map(k => {
+      const list = r.sources.filter(o => o.kind === k), pv = (r.provenance || {})[k === "new" ? "new" : k] || {};
+      const head = `<div class="kv" style="margin-top:10px"><b>${MK_KIND[k]}</b><span class="muted" style="font-size:13px">${list.length ? `${list.length} ${plural(list.length, "наблюдение", "наблюдения", "наблюдений")}, медиана в расчёте` : "наблюдений нет — в расчёте справочное значение"}</span>${pv.reference ? refTag : ""}</div>`;
+      return head + list.map(o => `<div class="kv"><span>${srcLink(o)}${o.region ? `<span class="muted">, ${esc(o.region)}</span>` : ""}${o.demo ? ' <span class="muted" style="font-size:12px">[демо]</span>' : ""}</span><span class="num">${price(o)}</span><span class="muted" style="font-size:13px">от ${dmy(o.observed)}${o.note ? " · " + esc(o.note) : ""}</span>${M.can_edit && !o.demo ? `<button class="btn sm" data-retract="${esc(o.id)}" style="padding:2px 10px;font-size:13px">Отозвать</button>` : ""}</div>`).join("");
+    }).join("");
+    return `<div class="src"><b>Откуда цена ${esc(r.model)}</b><div class="muted" style="font-size:13px">Наблюдения за ${M.window_days} дней. Мировая цена: медиана в $ × курс ЦБ ${nf(M.fx.rate, 2)} × (1 + наценка ${Math.round(r.markup * 100)} %)</div>${groups}</div>`;
   };
-  render("market", `<h1>Рыночные данные</h1><div class="sub" style="font-size:18px;margin-bottom:34px">Цена одной карты с долей серверной платформы. Курс ЦБ ${nf(M.cbr_rate, 2)} ₽ за доллар, обновлено <span class="${M.stale ? "amber" : ""}" style="${M.stale ? "background:var(--amber-bg);padding:1px 8px;border-radius:6px" : ""}">${dmy(M.updated)}${M.stale ? " (данные старше 3 дней)" : ""}</span></div>
-  <div class="card mk"><div class="row-between"><h2>Цены российских дилеров, млн ₽</h2><div class="lg"><span><i style="width:30px;height:10px;border-radius:9px;background:#bddbe3"></i>Разброс</span><span><i style="width:14px;height:14px;border-radius:50%;background:var(--teal)"></i>Медиана</span><span><i style="width:10px;height:10px;border:2px solid var(--navy);transform:rotate(45deg)"></i>Мировая цена с наценкой</span></div></div><div id="chart"></div></div>
-  <div class="card tblwrap"><table class="tbl"><thead><tr id="mh"><th>Модель</th>${[["median", "Медиана дилеров"], ["world", "Мировая цена"], ["rent", "Аренда за час"], ["markup", "Наценка импорта"], ["dealers", "Дилеров"], ["accuracy", "Точность"]].map(([k, t]) => `<th class="r" data-s="${k}" data-t="${t}" style="cursor:pointer">${t}</th>`).join("")}</tr></thead><tbody id="mt"></tbody></table></div>`);
+  const banner = () => {
+    const parts = [];
+    if (M.demo) parts.push("<b>Демо-данные.</b> Цены рассчитаны по демонстрационному набору наблюдений без настоящих источников. Для пилота загрузите наблюдения со ссылками на источники или включите CC_MARKET_PILOT=1.");
+    if (M.reference) parts.push("По части моделей наблюдений нет — в расчёт идут справочные значения (помечены «справочно»).");
+    if (M.stale) parts.push(`У части моделей последнее наблюдение старше ${M.stale_days} дней.`);
+    return parts.length ? `<div class="banner-amber" style="margin-bottom:24px"><div>${parts.join("<br>")}</div></div>` : "";
+  };
+  const fxText = () => M.fx.reference ? `курс ${nf(M.fx.rate, 2)} ₽ за доллар ${refTag}` : `курс ЦБ ${nf(M.fx.rate, 2)} ₽ за доллар на ${dmy(M.fx.date)}${M.fx.demo ? " [демо]" : ""}`;
+  const tools = () => `<div class="row-between" style="gap:12px;flex-wrap:wrap;margin-bottom:24px"><div class="muted">В расчёте ${M.used_observations} из ${M.total_observations} ${plural(M.total_observations, "наблюдения", "наблюдений", "наблюдений")}</div><div style="display:flex;gap:10px;flex-wrap:wrap">
+    <a class="btn" href="/api/market/observations.csv">Журнал наблюдений (CSV)</a>${M.can_edit ? `<a class="btn" href="/api/market/template.csv">Шаблон</a><button class="btn" id="fxb">Загрузить курс ЦБ</button><button class="btn primary" id="upb">Загрузить наблюдения</button><input type="file" id="upf" accept=".csv,text/csv" hidden>` : ""}</div></div>`;
+  const draw = () => {
+    $("#mkhead").innerHTML = `Цена одной карты с долей серверной платформы, ${fxText()}. Последнее наблюдение <span class="${M.stale ? "amber" : ""}" style="${M.stale ? "background:var(--amber-bg);padding:1px 8px;border-radius:6px" : ""}">${dmy(M.updated)}</span>`;
+    $("#mkbanner").innerHTML = banner();
+    $("#mktools").innerHTML = tools();
+    $("#chart").innerHTML = M.rows.map(r => `<div class="mkblock"><div class="mkrow" data-m="${r.key}" style="cursor:pointer"><div><div class="nm">${esc(r.model)}</div>${r.low_data ? '<div class="warnl"><i class="dot near"></i>Мало данных</div>' : ""}${r.stale ? `<div class="warnl"><i class="dot near"></i>${r.latest ? "Старше " + M.stale_days + " дн." : "Нет наблюдений"}</div>` : ""}</div>
+      <div class="rng"><div class="ax"></div><span class="lb" style="left:${pc(r.low)}%">${nf(r.low / 1e6, 2)}</span><span class="lb" style="left:${pc(r.high)}%">${nf(r.high / 1e6, 2)}</span><div class="sp ${r.low_data ? "dash" : ""}" style="left:${pc(r.low)}%;width:${pc(r.high) - pc(r.low)}%"></div><div class="md" style="left:${pc(r.median)}%"></div><div class="wd" style="left:${pc(r.world)}%"></div></div>
+      <div class="muted">${r.low_data ? `${r.dealers ? "Только " + r.dealers + " " + plural(r.dealers, "источник", "источника", "источников") : "Нет цен вторичного рынка"}. Оценка по мировым ценам, точность ±${Math.round(r.accuracy * 100)} %` : `Разница ${r.spread} % между ${r.dealers} источниками`}${r.reference_fields.length ? ` · справочно: ${r.reference_fields.map(f => MK_FIELD[f] || f).join(", ")}` : ""}</div></div>${open === r.key ? src(r) : ""}</div>`).join("");
+    $("#mt").innerHTML = rowsOf().map(r => `<tr><td><b style="font-size:18px">${esc(r.model)}</b></td><td class="r num">${rub(r.median)}</td><td class="r num">${rub(r.world)}${(r.reference_fields || []).includes("world") ? "*" : ""}</td><td class="r num">${rub(r.rent)}${(r.reference_fields || []).includes("rent") ? "*" : ""}</td><td class="r num">${Math.round(r.markup * 100)} %</td><td class="r num">${r.dealers}</td><td class="r num">${r.observations}</td><td class="r num ${r.stale ? "amber" : ""}">${dmy(r.latest)}</td><td class="r num ${r.low_data ? "amber" : ""}"><b>±${Math.round(r.accuracy * 100)} %</b></td></tr>`).join("");
+    $$("#mh th[data-s]").forEach(th => th.textContent = th.dataset.t + (sortKey === th.dataset.s ? (sortDir > 0 ? " ↑" : " ↓") : ""));
+    bindTools();
+  };
+  const bindTools = () => {
+    const upb = $("#upb"), upf = $("#upf"), fxb = $("#fxb");
+    if (upb) upb.onclick = () => upf.click();
+    if (upf) upf.onchange = async () => {
+      const f = upf.files[0]; if (!f) return;
+      try { const r = await api("/market/observations", { body: f, headers: { "X-Filename": encodeURIComponent(f.name) } }); M = r.market; draw(); toast(`Добавлено наблюдений: ${r.added}${r.duplicates ? `, повторов пропущено: ${r.duplicates}` : ""}`); }
+      catch (e) { const er = (e.data.errors || []).slice(0, 8).map(x => `строка ${x.line}: ${x.error}`).join("; "); toast(e.message + (er ? ". " + er : ""), true); }
+      upf.value = "";
+    };
+    if (fxb) fxb.onclick = async () => { fxb.disabled = true; try { const r = await api("/market/fx/cbr", { body: {} }); M = r.market; draw(); toast(`Курс ЦБ на ${dmy(r.fx.date)}: ${nf(r.fx.rate, 4)} ₽`); } catch (e) { toast(e.message, true); fxb.disabled = false; } };
+  };
+  render("market", `<h1>Рыночные данные</h1><div class="sub" id="mkhead" style="font-size:18px;margin-bottom:24px"></div><div id="mkbanner"></div><div id="mktools"></div>
+  <div class="card mk"><div class="row-between"><h2>Цены вторичного рынка России, млн ₽</h2><div class="lg"><span><i style="width:30px;height:10px;border-radius:9px;background:#bddbe3"></i>Разброс</span><span><i style="width:14px;height:14px;border-radius:50%;background:var(--teal)"></i>Медиана</span><span><i style="width:10px;height:10px;border:2px solid var(--navy);transform:rotate(45deg)"></i>Мировая цена с наценкой</span></div></div><div id="chart"></div></div>
+  <div class="card tblwrap"><table class="tbl"><thead><tr id="mh"><th>Модель</th>${[["median", "Медиана"], ["world", "Мировая цена"], ["rent", "Аренда за час"], ["markup", "Наценка импорта"], ["dealers", "Источников"], ["observations", "Наблюдений"], ["latest", "Последнее"], ["accuracy", "Точность"]].map(([k, t]) => `<th class="r" data-s="${k}" data-t="${t}" style="cursor:pointer">${t}</th>`).join("")}</tr></thead><tbody id="mt"></tbody></table><div class="muted" style="font-size:13px;padding:10px 16px">* справочное значение: наблюдений за ${M.window_days} дней нет</div></div>`);
   draw();
-  $("#chart").onclick = e => { const r = e.target.closest("[data-m]"); if (!r) return; open = open === r.dataset.m ? null : r.dataset.m; draw(); };
+  $("#chart").onclick = async e => {
+    const rb = e.target.closest("[data-retract]");
+    if (rb) {
+      e.stopPropagation();
+      const reason = prompt("Причина отзыва наблюдения (запишется в журнал аудита):");
+      if (!reason || !reason.trim()) return;
+      try { M = (await api(`/market/observations/${rb.dataset.retract}/retract`, { body: { reason } })).market; draw(); toast("Наблюдение отозвано"); } catch (er) { toast(er.message, true); }
+      return;
+    }
+    if (e.target.closest("a")) return;
+    const r = e.target.closest("[data-m]"); if (!r) return; open = open === r.dataset.m ? null : r.dataset.m; draw();
+  };
   $("#mh").onclick = e => { const h = e.target.closest("[data-s]"); if (!h) return; if (sortKey === h.dataset.s) sortDir = -sortDir; else { sortKey = h.dataset.s; sortDir = 1; } draw(); };
 }

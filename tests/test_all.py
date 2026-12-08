@@ -93,14 +93,18 @@ class Engine(unittest.TestCase):
         d["servers"][0]["gpus"][2]["actual_serial"] = "666"
         self.assertEqual(engine.equipment_state(d, time.time())["code"], "swap")
 
-    def test_market_daily_refresh_changes_prices(self):
-        import random
-        st = dict(factors={k: 1.0 for k in market.MODELS}, updated="2026-10-01")
-        before = market.MODELS["H100"]["median"]
-        market.refresh_prices(st, random.Random(1))
-        self.assertNotEqual(market.MODELS["H100"]["median"], before)
+    def test_market_prices_come_from_observations_not_random(self):
+        today = date(2026, 12, 8)
+        st = market.seed_state(today)
+        market.apply_state(st, today)
+        first = {k: dict(market.MODELS[k]) for k in market.MODELS}
+        market.apply_state(st, today)       # повторный пересчёт без новых наблюдений ничего не меняет
+        self.assertEqual({k: market.MODELS[k]["median"] for k in market.MODELS}, {k: first[k]["median"] for k in first})
+        # демо-набор воспроизводит справочные значения — контрольные цифры макета сохраняются
+        for k in ("new", "secondary", "rent"):
+            self.assertEqual(market.MODELS["H100"][k], market.REFERENCE["H100"][k])
+        self.assertEqual(market.MODELS["H200"]["dealers"], 2)
         market.apply_state(None)
-        self.assertEqual(market.MODELS["H100"]["median"], before)
 
 
 class Parsers(unittest.TestCase):
@@ -538,7 +542,10 @@ class Api(unittest.TestCase):
         self.login()
         m = self.call("/market")
         h200 = next(r for r in m["rows"] if r["key"] == "H200")
-        self.assertTrue(h200["low_data"] and len(h200["sources"]["dealers"]) == 2)
+        self.assertTrue(h200["low_data"] and h200["dealers"] == 2)
+        self.assertEqual(sum(o["kind"] == "secondary" for o in h200["sources"]), 2)
+        self.assertTrue(all(o["observed"] and o["source"] for o in h200["sources"]))
+        self.assertTrue(m["demo"])          # демо-набор явно помечен
         self.call("/settings/ai", dict(api_key="sk-secret", enabled=True))
         s = self.call("/settings")
         self.assertTrue(s["ai"]["has_key"])

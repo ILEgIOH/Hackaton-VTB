@@ -92,7 +92,12 @@ class App:
 
     def bootstrap(self):
         db = self.store.db
-        market.apply_state(db.get("market"))
+        m = db.setdefault("market", {})
+        if "observations" not in m:      # база до журнала наблюдений: подключаем демо-набор (в пилоте — пустой журнал)
+            m.update(dict(observations=[], fx=[]) if market.pilot_mode() else market.seed_state())
+            m.pop("factors", None)
+            self.store.save()
+        market.apply_state(m)
         engine.TH.update(db.get("settings", {}).get("thresholds", {}))
 
     # ----- helpers -----
@@ -133,14 +138,14 @@ class App:
         now = now or time.time()
         v = engine.valuation(deal, now)
         rec = engine.recommend_ltv(engine.forecast(deal, val=v), v["market"])
+        mk = self.db.get("market") or {}
         return dict(ts=now, author=author, market=v["market"], liquidation=v["liquidation"], ltv=rec["ltv"], wear=v["wear"], cards=v["cards"],
-                    prices={k: m["median"] for k, m in MODELS.items()})
+                    prices={k: m["median"] for k, m in MODELS.items()}, market_date=mk.get("updated"),
+                    market_inputs={k: {f: MODELS[k][f] for f in ("new", "secondary", "world", "rent", "dealers")} for k in engine.card_counts(deal)})
 
     def ensure_market_fresh(self):
-        m = self.db.setdefault("market", dict(factors={k: 1.0 for k in MODELS}, updated=date.today().isoformat()))
-        if m.get("updated") != date.today().isoformat():
-            market.refresh_prices(m, random.Random())
-            self.store.save()
+        """Цены пересчитываются из журнала наблюдений (окно сдвигается каждый день). Случайных изменений нет."""
+        market.apply_state(self.db.setdefault("market", {}))
 
     def ensure_docs(self, deal, author="Система"):
         dl = self.db["documents"].setdefault(deal["id"], [])
@@ -355,8 +360,8 @@ class App:
             if prev:
                 dd = engine.deal_detail(deal, prev["ts"])
                 self.save_snapshot_doc(deal, prev, ctx.user["short"])
-            # 2) свежие цены дилеров и данные агента
-            market.refresh_prices(self.db["market"], random.Random())
+            # 2) свежие наблюдения рынка из журнала и данные агента
+            market.apply_state(self.db["market"])
             snap = self.snapshot(deal, ctx.user["short"], now)
             deal.setdefault("assessments", []).append(snap)
             change = None
@@ -645,7 +650,58 @@ class App:
         @r("GET", "/api/market", perm="view")
         def market_get(ctx):
             self.ensure_market_fresh()
-            return market.market_table(self.db.get("market"))
+            return dict(market.market_table(self.db.get("market")), can_edit=users.can(ctx.user, "edit_market"))
+
+        @r("GET", "/api/market/template.csv", perm="view")
+        def market_template(ctx):
+            return ctx.raw(("\ufeff" + market.TEMPLATE_CSV).encode("utf-8"), "text/csv; charset=utf-8", "market_observations_template.csv")
+
+        @r("GET", "/api/market/observations.csv", perm="view")
+        def market_export(ctx):
+            return ctx.raw(market.observations_csv(self.db.setdefault("market", {})), "text/csv; charset=utf-8",
+                           f"market_observations_{date.today().isoformat()}.csv")
+
+        @r("POST", "/api/market/observations", perm="edit_market")
+        def market_import(ctx):
+            try:
+                rows = market.parse_observations(ctx.body())
+            except UnicodeDecodeError:
+                raise ApiError("Файл должен быть в кодировке UTF-8 (CSV)", 422)
+            except market.ObservationError as e:
+                raise ApiError(str(e), 422, errors=e.errors)
+            res = market.add_observations(self.db.setdefault("market", {}), rows, ctx.user["email"])
+            market.apply_state(self.db["market"])
+            ctx.audit_details = dict(added=res["added"], duplicates=res["duplicates"], batch=res["batch"],
+                                     file=unquote(ctx.headers.get("X-Filename", ""))[:80])
+            st.save()
+            return dict(res, market=dict(market.market_table(self.db["market"]), can_edit=True))
+
+        @r("POST", r"/api/market/observations/(?P<oid>\w+)/retract", perm="edit_market")
+        def market_retract(ctx, oid):
+            try:
+                o = market.retract_observation(self.db.setdefault("market", {}), oid, str(ctx.json().get("reason", "")), ctx.user["email"])
+            except LookupError as e:
+                raise ApiError(str(e), 404)
+            except ValueError as e:
+                raise ApiError(str(e), 422)
+            market.apply_state(self.db["market"])
+            ctx.audit_details = dict(observation=oid, model=o["model"], kind=o["kind"], price=o["price"], reason=o["retracted"]["reason"])
+            st.save()
+            return dict(ok=True, market=dict(market.market_table(self.db["market"]), can_edit=True))
+
+        @r("POST", "/api/market/fx/cbr", perm="edit_market")
+        def market_fx(ctx):
+            try:
+                rec = market.fetch_cbr_usd()
+            except PermissionError as e:
+                raise ApiError(str(e), 403)
+            except Exception as e:
+                raise ApiError(f"Не удалось получить курс с сайта ЦБ: {e}", 502)
+            item = market.add_fx(self.db.setdefault("market", {}), rec, ctx.user["email"])
+            market.apply_state(self.db["market"])
+            ctx.audit_details = dict(date=item["date"], rate=item["rate"])
+            st.save()
+            return dict(fx=item, market=dict(market.market_table(self.db["market"]), can_edit=True))
 
         # --- уведомления ---
         @r("GET", "/api/notifications", perm="view")
@@ -1108,7 +1164,7 @@ def make_handler(app: App):
         def _audit(self, method, path, ctx, fn_name, status):
             """Каждое изменяющее действие, вход и отказ в доступе попадают в журнал аудита."""
             action = ctx.audit_action or fn_name
-            if not action or (method != "POST" and status != 403 and action not in ("doc_download", "audit_list", "aml_block")):
+            if not action or (method != "POST" and status != 403 and action not in ("doc_download", "audit_list", "aml_block", "market_export")):
                 return
             if action in NOT_AUDITED and status < 400:
                 return

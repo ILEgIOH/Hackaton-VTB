@@ -1,3 +1,4 @@
+certifi>=2024.2       # сертификаты для запроса курса ЦБ (cbr.ru)
 openpyxl>=3.1        # Excel: чтение перечня оборудования, шаблон, выгрузка перечня
 reportlab>=4.0       # PDF-заключение (шрифт DejaVu с кириллицей лежит в compute_collateral/fonts)
 python-docx>=1.1     # Word-заключение

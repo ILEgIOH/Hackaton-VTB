@@ -22,6 +22,7 @@ PERMS = {
     "decide_forecast": {"analyst", "risk"},      # прогноз, близко к порогу
     "write_cod": {"analyst", "collateral"},
     "edit_thresholds": {"risk"},
+    "edit_market": {"risk"},                     # журнал рыночных наблюдений и курс ЦБ
     "own_notify_settings": {"analyst", "risk", "collateral", "leasing"},
     "ai_settings": {"analyst", "risk"},
 }

@@ -108,8 +108,8 @@ def seed(store):
     today = date.today()
     deals = {d[0]: make_deal(*d[:9], d[9], i, today) for i, d in enumerate(DEALS)}
     now = time.time()
-    market_state = dict(factors={k: 1.0 for k in market.MODELS}, updated=today.isoformat())
-    market.apply_state(market_state)
+    market_state = dict(observations=[], fx=[]) if market.pilot_mode() else market.seed_state(today)
+    market.apply_state(market_state, today)
     for d in deals.values():   # предыдущая оценка, от неё считается «было → стало» при переоценке
         d["assessments"].append(snapshot(d, now - 3 * 86400, 1.0245 if d["id"] == "neurocluster" else 1.01))
     db = dict(
