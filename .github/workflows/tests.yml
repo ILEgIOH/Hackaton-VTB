@@ -21,7 +21,8 @@ jobs:
       - run: node --test tests/jury_netlify.test.mjs
 
   jury-browser:
-    runs-on: ubuntu-latest
+    # Playwright 1.51.1 supports Ubuntu 24.04, not the current ubuntu-latest image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
