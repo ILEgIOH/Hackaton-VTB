@@ -41,3 +41,28 @@ assert.deepEqual(chain.map(c=>c.fingerprint256),["D2:6D:2D:02:31:B7:C3:9F:92:CC:
 assert.ok(chain.every(c=>c.ca));
 assert.ok(chain.every(c=>c.verify(chain[0].publicKey)));
 });
+
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+test("AI tab opens and binds all suggested questions",()=>{
+  const src=readFileSync(new URL("../web/js/deal.js",import.meta.url),"utf8");
+  const input={value:"",focus(){this.focused=true;}};
+  const ask={}, run={}, msgs={};
+  const prompts=[{dataset:{aiQuestion:"Какие риски?"}},{dataset:{aiQuestion:"Что делать?"}}];
+  const el={innerHTML:""};
+  const nodes={"#dt":el,"#run":run,"#qq":input,"#ask":ask,"#msgs":msgs,"[data-ai-question]":prompts[0]};
+  const ctx={
+    window:{CC_JURY:true},document:{activeElement:null},
+    $:key=>nodes[key]||null,
+    $$:key=>key==="[data-ai-question]"?prompts:[],
+    esc:x=>String(x),can:()=>true
+  };
+  const ai=src.slice(src.indexOf("function aiTab(D)"));
+  runInNewContext(ai+'\naiTab({id:"test",ai_report:null});',ctx);
+  assert.match(el.innerHTML,/<textarea/);
+  assert.equal(typeof ask.onclick,"function");
+  assert.ok(prompts.every(b=>typeof b.onclick==="function"));
+  prompts[1].onclick();
+  assert.equal(input.value,"Что делать?");
+  assert.ok(input.focused);
+});
