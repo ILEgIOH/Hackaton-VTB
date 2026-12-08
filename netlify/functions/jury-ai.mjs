@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import https from "node:https";
 import { rootCertificates } from "node:tls";
+import { gigaCA } from "../../certificates/giga-ca.mjs";
 
 export const config = {
   path: "/jury-ai",
@@ -51,7 +52,7 @@ function post(url, body, headers, timeout, ca) {
 async function callGiga(data, env) {
   // Additional trust roots are supplied by the operator from official NUC sources.
   const pem=(env.CC_GIGA_CA_PEM||"").replace(/\\n/g,"\n");
-  const ca=pem ? [...rootCertificates,pem] : undefined;
+  const ca=[...rootCertificates, ...gigaCA, ...(pem ? [pem] : [])];
   const scope=env.CC_GIGACHAT_SCOPE||"GIGACHAT_API_PERS";
   if(!["GIGACHAT_API_PERS","GIGACHAT_API_B2B","GIGACHAT_API_CORP"].includes(scope))throw Error("scope");
   const k=digest(env.CC_AI_API_KEY+"|"+scope).toString("hex");
@@ -97,7 +98,7 @@ export function handlerFor(env, call=callGiga) {
     catch(e){
       const tlsCodes = ["UNABLE_TO_VERIFY_LEAF_SIGNATURE","UNABLE_TO_GET_ISSUER_CERT_LOCALLY","SELF_SIGNED_CERT_IN_CHAIN","DEPTH_ZERO_SELF_SIGNED_CERT","CERT_HAS_EXPIRED","ERR_TLS_CERT_ALTNAME_INVALID"];
       let reason="GigaChat временно недоступен. Проверьте журнал Functions.";
-      if(tlsCodes.includes(e?.code)) reason="Ошибка TLS: сертификат GigaChat не прошёл проверку. Добавьте официальную цепочку CA в CC_GIGA_CA_PEM.";
+      if(tlsCodes.includes(e?.code)) reason="Ошибка TLS: сертификат GigaChat не прошёл проверку даже с комплектом CA. Проверьте актуальность сертификатов и журнал Functions.";
       else if([401,403].includes(e?.status)) reason="GigaChat отклонил авторизацию (HTTP "+e.status+"). Проверьте Authorization Key, scope и права на модель.";
       else if(e?.status===429) reason="GigaChat ограничил запросы (HTTP 429). Проверьте лимиты провайдера.";
       else if(e?.status===400 || e?.status===404) reason="GigaChat отклонил запрос (HTTP "+e.status+"). Проверьте название и доступность модели.";

@@ -32,3 +32,12 @@ test("Unicode access code travels in an ASCII percent-encoded header",async()=>{
   const r=new Request("https://example.com/jury-ai",{method:"POST",headers:{"X-Jury-Code-Encoded":encodeURIComponent(code),"Content-Type":"application/json"},body:JSON.stringify({snapshot,question:"Тест"})});
   assert.equal((await h(r)).status,200);
 });
+
+import { X509Certificate } from "node:crypto";
+import { gigaCA } from "../certificates/giga-ca.mjs";
+test("Bundled public CA certificates match uploaded SHA256 fingerprints",()=>{
+const chain=gigaCA.map(pem=>new X509Certificate(pem));
+assert.deepEqual(chain.map(c=>c.fingerprint256),["D2:6D:2D:02:31:B7:C3:9F:92:CC:73:85:12:BA:54:10:35:19:E4:40:5D:68:B5:BD:70:3E:97:88:CA:8E:CF:31","BB:BD:E2:10:3E:79:0B:99:9E:C6:2B:D0:3C:F6:25:A5:A2:E7:C3:16:E1:0A:FE:6A:49:0E:ED:EA:D8:B3:FD:9B","21:55:78:50:36:C9:00:DB:B5:F1:BB:2A:15:69:C8:0C:55:59:5B:D6:BF:94:86:7A:29:BB:DD:BC:7D:88:A3:F2"]);
+assert.ok(chain.every(c=>c.ca));
+assert.ok(chain.every(c=>c.verify(chain[0].publicKey)));
+});
