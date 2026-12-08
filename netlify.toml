@@ -1,3 +1,16 @@
-# Netlify: статичное демо без сборки (то же, что docs/index.html для GitHub Pages)
+# Build isolated jury demo; publish no source code or secrets.
 [build]
-  publish = "docs"
+  command = "python3 demo/build_jury.py"
+  publish = "jury-dist"
+
+[functions]
+  directory = "netlify/functions"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
+    X-Robots-Tag = "noindex, nofollow"
+    Content-Security-Policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; font-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
