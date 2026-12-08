@@ -36,6 +36,7 @@ jobs:
       - run: |
           ffmpeg -y -i backup-recording/demo.webm -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart -an backup-recording/ComputeCollateral_backup.mp4
           ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 backup-recording/ComputeCollateral_backup.mp4
+          python -c "import subprocess; d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0','backup-recording/ComputeCollateral_backup.mp4'])); assert 90<=d<=120, f'Duration outside 90-120s: {d}'; print(f'VIDEO_DURATION_OK={d:.2f}s')"
       - uses: actions/upload-artifact@v4
         with:
           name: ComputeCollateral-backup-video
