@@ -27,11 +27,33 @@ const MODELS = {
   L40S: { name: "L40S", full: "L40S", dealers: 7, median: 780000, world: 700000, rent: 90, markup: .15, low: 620000, high: 920000, accuracy: .07, new: 950000, secondary: 740000, util: .6, scen: { opt: .15, base: .2, pess1: .3, pess2: .3, newgen_month: null, newgen_drop: 0 } },
 };
 const BASE = {}; Object.entries(MODELS).forEach(([k, m]) => BASE[k] = { median: m.median, world: m.world, secondary: m.secondary, new: m.new, rent: m.rent });
+/* Jury snapshot: actual observations only when supplied by the operator.
+   Unfilled inputs retain the labelled demonstration assumptions. */
+if (window.CC_JURY) {
+  const snapshot = window.CC_JURY.market || {};
+  const median = rows => { const v = rows.map(x => x.value).sort((a,b) => a-b), n = v.length; return n % 2 ? v[(n-1)/2] : (v[n/2-1] + v[n/2])/2; };
+  for (const [k, fields] of Object.entries(snapshot)) {
+    if (!MODELS[k]) continue;
+    const m = MODELS[k], base = BASE[k];
+    for (const field of ["new", "secondary", "world", "rent"]) {
+      const rows = fields[field];
+      if (!rows || !rows.length) continue;
+      m[field] = base[field] = median(rows);
+      if (field === "new") {
+        m.median = base.median = m.new;
+        m.dealers = rows.length;
+        m.low = Math.min(...rows.map(x => x.value));
+        m.high = Math.max(...rows.map(x => x.value));
+      }
+    }
+  }
+  window.CC_JURY_INPUTS = Object.fromEntries(Object.entries(MODELS).map(([k,m]) => [k, {new:m.new, secondary:m.secondary, world:m.world, rent:m.rent, comparative: m.dealers < 3 ? "world" : "secondary"}]));
+}
 const DEALERS = { H100: [["Москва", 2950000, 1], ["Москва", 2800000, 2], ["Санкт-Петербург", 2650000, 1], ["Екатеринбург", 2550000, 3], ["Москва", 3050000, 2], ["Новосибирск", 2450000, 4], ["Казань", 2700000, 2], ["Москва", 2050000, 5], ["Краснодар", 2600000, 1]], H200: [["Москва", 3600000, 3], ["Санкт-Петербург", 3100000, 8]], A100: [["Москва", 1450000, 1], ["Москва", 1350000, 2], ["Санкт-Петербург", 1250000, 1], ["Казань", 1200000, 3], ["Екатеринбург", 1150000, 2], ["Новосибирск", 1100000, 4], ["Москва", 1050000, 2], ["Краснодар", 1000000, 5], ["Москва", 980000, 1], ["Самара", 960000, 6], ["Москва", 950000, 3]], L40S: [["Москва", 920000, 1], ["Санкт-Петербург", 860000, 2], ["Москва", 800000, 2], ["Казань", 780000, 3], ["Екатеринбург", 700000, 4], ["Москва", 650000, 1], ["Краснодар", 620000, 5]] };
 const WORLD_DEALS = { H100: 14, H200: 6, A100: 22, L40S: 17 };
 const MARKET = { factors: { H100: 1, H200: 1, A100: 1, L40S: 1 }, updated: todayIso(), last_change: {} };
 function applyMarket() { for (const [k, m] of Object.entries(MODELS)) for (const f of ["median", "world", "secondary", "new", "rent"]) m[f] = Math.round(BASE[k][f] * MARKET.factors[k]); }
-function refreshPrices() { const prev = {}; Object.keys(MODELS).forEach(k => prev[k] = MODELS[k].median); Object.keys(MODELS).forEach(k => MARKET.factors[k] = Math.max(.5, MARKET.factors[k] * (1 + (Math.random() * .018 - .012)))); applyMarket(); MARKET.updated = todayIso(); Object.keys(MODELS).forEach(k => MARKET.last_change[k] = MODELS[k].median / prev[k] - 1); }
+function refreshPrices() { if (window.CC_JURY) return; const prev = {}; Object.keys(MODELS).forEach(k => prev[k] = MODELS[k].median); Object.keys(MODELS).forEach(k => MARKET.factors[k] = Math.max(.5, MARKET.factors[k] * (1 + (Math.random() * .018 - .012)))); applyMarket(); MARKET.updated = todayIso(); Object.keys(MODELS).forEach(k => MARKET.last_change[k] = MODELS[k].median / prev[k] - 1); }
 const normModel = t => { t = (t || "").toUpperCase().replace(/ /g, ""); return ["H200", "H100", "A100", "L40S"].find(k => t.includes(k)) || null; };
 
 /* ---------- роли ---------- */
@@ -206,7 +228,7 @@ function ensureDocs(deal, author) {
 function init() {
   applyMarket(); DEALS.forEach((d, i) => { const deal = makeDeal(d, i); DB.deals[deal.id] = deal; });
   Object.values(DB.deals).forEach(d => d.assessments.push(snapshot(d, "Е. Соколова", nowS() - 3 * 86400, d.id === "neurocluster" ? 1.0245 : 1.01)));
-  seedNotes(); Object.values(DB.deals).forEach(d => { syncAlerts(d); ensureDocs(d, "Е. Соколова"); });
+  if (!window.CC_JURY || !Object.keys(window.CC_JURY.market || {}).length) seedNotes(); Object.values(DB.deals).forEach(d => { syncAlerts(d); ensureDocs(d, "Е. Соколова"); });
 }
 
 /* ---------- разбор файлов ---------- */
@@ -286,7 +308,7 @@ function rulesReport(deal, detail, now) {
 
 /* ---------- API ---------- */
 const getDeal = (id, draft) => { const d = DB.deals[id]; if (!d || (d.status === "draft" && draft === false)) throw err("Сделка не найдена", 404); return d; };
-const CALC_STEPS = ["Сверяем серийные номера с перечнем", "Обрабатываем данные {cards} карт", "Собираем цены дилеров и ставки аренды", "Считаем три метода оценки", "Строим прогноз и подбираем LTV"], STEP_S = 0.9;
+const CALC_STEPS = ["Сверяем серийные номера с перечнем", "Обрабатываем данные {cards} карт", window.CC_JURY ? "Читаем срез цен и ставок аренды" : "Собираем цены дилеров и ставки аренды", "Считаем три метода оценки", "Строим прогноз и подбираем LTV"], STEP_S = 0.9;
 function finalizeCalcs(now) {
   now = now || nowS();
   Object.values(DB.deals).forEach(d => { const c = d.calc; if (d.status === "calculating" && c && now - c.started >= STEP_S * CALC_STEPS.length) { d.status = "active"; d.assessments.push(snapshot(d, c.author_name, now)); ensureDocs(d, c.author_name); addNote(d, "ready", `Оценка готова: ${d.borrower}`, `Рыночная стоимость ${RUB(d.assessments[d.assessments.length - 1].market)}`, "low", now, "Открыть компанию", c.author); syncAlerts(d, now); } });
@@ -294,7 +316,7 @@ function finalizeCalcs(now) {
 function dealPayload(deal) {
   const now = nowS(), detail = dealDetail(deal, now), models = {}; Object.keys(detail.valuation.per_model).forEach(k => models[k] = MODELS[k].scen); const asm = deal.assessments || [];
   return { id: deal.id, borrower: deal.borrower, inn: deal.inn, location: deal.location, contract: deal.contract, application: deal.application, contact: deal.contact, contact_email: deal.contact_email, status: deal.status, loan: deal.loan, telemetry_mode: deal.telemetry_mode, agent_token: deal.agent_token, agent_key: deal.agent_key, detail, servers: serversView(deal, now),
-    alerts: DB.notifications.filter(n => n.deal_id === deal.id && OPEN.includes(n.status)).length, models, thresholds: TH, ai_report: DB.ai_reports[deal.id] || null, ai_ready: false, assessed_at: asm.length ? asm[asm.length - 1].ts : null, last_assessment: asm.length ? asm[asm.length - 1] : null, tranches_suspended: !!deal.tranches_suspended, market_updated: MARKET.updated };
+    alerts: DB.notifications.filter(n => n.deal_id === deal.id && OPEN.includes(n.status)).length, models, thresholds: TH, ai_report: DB.ai_reports[deal.id] || null, ai_ready: !!(window.CC_JURY_AI_ENABLED && window.CC_JURY_AI_ENABLED()), assessed_at: asm.length ? asm[asm.length - 1].ts : null, last_assessment: asm.length ? asm[asm.length - 1] : null, tranches_suspended: !!deal.tranches_suspended, market_updated: MARKET.updated };
 }
 const LIMITS = { amount: [1e6, 5e8, "Введите сумму от 1 до 500 млн ₽"], term: [6, 60, "Срок от 6 до 60 месяцев"], rate: [1, 40, "Ставка от 1 до 40 % годовых"], covenant: [1, 2, "Ковенант от 1,00 до 2,00"] };
 function validateLoan(b, needDate, covDefault) {
@@ -390,15 +412,34 @@ R("POST", "/notifications/(\\w+)/decide", "view", async (b, m) => {
   if (n.status !== "watching") n.status = n.kind === "ready" ? "closed" : "decided"; n.decision = { text, by: ME.short, ts: nowS(), action: b.action, payload: p }; n.unit = n.unit || ROLES[ME.role];
   const res = { notification: noteView(n, ME), toast, pending: pending(ME) }; if (b.request_id) DB.requests[b.request_id] = res; return res;
 });
-const settingsPayload = () => ({ thresholds: Object.assign({}, TH), can_edit_thresholds: can(ME, "edit_thresholds"), notify: NOTIFY_TYPES.map(([k, l, to]) => Object.assign({ kind: k, label: l, to }, notifyPref(ME, k))), ai: { enabled: DB.settings.ai.enabled, base_url: DB.settings.ai.base_url, model: DB.settings.ai.model, interval_min: DB.settings.ai.interval_min, has_key: !!DB.settings.ai.api_key, key_from_env: false, can_edit: can(ME, "ai_settings") }, simulate: DB.settings.simulate });
+const settingsPayload = () => ({ thresholds: Object.assign({}, TH), can_edit_thresholds: can(ME, "edit_thresholds"), notify: NOTIFY_TYPES.map(([k, l, to]) => Object.assign({ kind: k, label: l, to }, notifyPref(ME, k))), ai: { enabled: DB.settings.ai.enabled, base_url: DB.settings.ai.base_url, model: DB.settings.ai.model, interval_min: DB.settings.ai.interval_min, has_key: !!DB.settings.ai.api_key, key_from_env: false, can_edit: !window.CC_JURY && can(ME, "ai_settings") }, simulate: DB.settings.simulate });
 R("GET", "/settings", "view", async () => settingsPayload());
 R("POST", "/settings/notify", "own_notify_settings", async b => { Object.entries(b.notify || {}).forEach(([k, v]) => { if (NOTIFY_TYPES.some(t => t[0] === k)) ME.notify[k] = { app: !!v.app, email: !!v.email }; }); return settingsPayload(); });
 R("POST", "/settings/thresholds", "edit_thresholds", async b => { const cov = parseFloat(b.covenant), near = parseFloat(b.near), warn = parseFloat(b.offline_warn_h), nf2 = parseFloat(b.offline_notify_h); if (!(cov >= 1 && cov <= 2 && cov < near && near <= 3)) throw err("Ковенант от 1,00 до 2,00, а порог «близко» выше ковенанта", 422); if (!(warn > 0 && warn < nf2 && nf2 <= 720)) throw err("«Предупредить» должно быть раньше, чем «уведомить»", 422); Object.assign(TH, { covenant: cov, near, offline_warn_h: warn, offline_notify_h: nf2 }); return settingsPayload(); });
-R("POST", "/settings/ai", "ai_settings", async b => { const a = DB.settings.ai; ["base_url", "model"].forEach(k => { if (typeof b[k] === "string" && b[k].trim()) a[k] = b[k].trim(); }); if ("enabled" in b) a.enabled = !!b.enabled; if (typeof b.api_key === "string" && b.api_key.trim()) a.api_key = b.api_key.trim(); if (b.clear_key) a.api_key = ""; if ("interval_min" in b) a.interval_min = Math.max(1, Math.min(1440, +b.interval_min || 30)); if ("simulate" in b) DB.settings.simulate = !!b.simulate; return settingsPayload(); });
+R("POST", "/settings/ai", "ai_settings", async b => { if (window.CC_JURY) throw err("Настройки провайдера доступны только владельцу стенда", 403); const a = DB.settings.ai; ["base_url", "model"].forEach(k => { if (typeof b[k] === "string" && b[k].trim()) a[k] = b[k].trim(); }); if ("enabled" in b) a.enabled = !!b.enabled; if (typeof b.api_key === "string" && b.api_key.trim()) a.api_key = b.api_key.trim(); if (b.clear_key) a.api_key = ""; if ("interval_min" in b) a.interval_min = Math.max(1, Math.min(1440, +b.interval_min || 30)); if ("simulate" in b) DB.settings.simulate = !!b.simulate; return settingsPayload(); });
 const DEMO_NOTE = "В демо-версии внешние API отключены. Запустите приложение локально (python run.py) и подключите модель в настройках";
 R("POST", "/ai/test", "ai_settings", async () => { throw err(DEMO_NOTE, 502); }); R("POST", "/ai/models", "ai_settings", async () => { throw err(DEMO_NOTE, 502); });
-R("POST", "/deals/([\\w-]+)/ai-analyze", "view", async (b, m) => { const d = getDeal(m[1], false), now = nowS(), rep = rulesReport(d, dealDetail(d, now), now); DB.ai_reports[d.id] = rep; return rep; });
-R("POST", "/deals/([\\w-]+)/ai-chat", "view", async (b, m) => { const d = getDeal(m[1], false), q = String(b.question || "").trim(); if (!q) throw err("Введите вопрос", 400); const now = nowS(), det = dealDetail(d, now), rep = rulesReport(d, det, now); return { answer: `Демо-режим: нейросеть не подключена, отвечаю по правилам мониторинга.\n\nПокрытие сейчас ${det.coverage_now == null ? "—" : c2(det.coverage_now)} при ковенанте ${c2(det.forecast.covenant)}. ${rep.summary}\n` + rep.findings.slice(0, 5).map(f => `• ${f.title}${f.server ? " (" + f.server + (f.gpu != null ? ", GPU " + f.gpu : "") + ")" : ""}: ${f.detail}`).join("\n") + (rep.recommendations.length ? "\n\nРекомендации:\n" + rep.recommendations.map(r => "• " + r).join("\n") : "") }; });
+function jurySnapshot(d, detail, now) {
+  const gpu = d.servers.flatMap(s => s.gpus), temps = gpu.map(g => g.temp).filter(Number.isFinite);
+  return {cards: gpu.length, market: detail.valuation.market, liquidation: detail.valuation.liquidation,
+    coverage: detail.coverage_now == null ? null : detail.coverage_now, covenant: detail.forecast.covenant,
+    max_temp: temps.length ? Math.max(...temps) : null,
+    hot: gpu.filter(g => Number.isFinite(g.temp) && g.temp >= 85).length,
+    mismatch: detail.equipment.mismatches.length, offline: d.servers.filter(s => d.telemetry_mode === "agent" && !isOnline(s, now)).length,
+    gap: detail.gap12 ? detail.gap12.max_gap : 0};
+}
+R("POST", "/deals/([\\w-]+)/ai-analyze", "view", async (b, m) => {
+  const d = getDeal(m[1], false), now = nowS(), det = dealDetail(d, now), rep = rulesReport(d, det, now);
+  if (window.CC_JURY_AI_ENABLED && window.CC_JURY_AI_ENABLED()) {
+    try {
+      const result = await window.CC_JURY_AI(jurySnapshot(d, det, now), "Объясни риски и предложи действия аналитику.");
+      rep.source = "ai"; rep.model = result.model;
+      rep.ai_findings = [{severity:"info", title:"Комментарий модели", detail:result.answer}];
+    } catch (e) { rep.ai_error = e.message; }
+  }
+  DB.ai_reports[d.id] = rep; return rep;
+});
+R("POST", "/deals/([\\w-]+)/ai-chat", "view", async (b, m) => { const d = getDeal(m[1], false), q = String(b.question || "").trim(); if (!q) throw err("Введите вопрос", 400); const now = nowS(), det = dealDetail(d, now), rep = rulesReport(d, det, now); if (window.CC_JURY_AI_ENABLED && window.CC_JURY_AI_ENABLED()) { try { const result = await window.CC_JURY_AI(jurySnapshot(d, det, now), q); return {answer: "Ответ модели " + result.model + ":\n" + result.answer}; } catch(e) { return {answer: "Реальный ИИ недоступен: " + e.message + "\n\nРезультат правил (не ответ модели): " + rep.summary + "\n" + rep.findings.map(f=>f.title + ": " + f.detail).join("\n")}; } } return { answer: `Демо-режим: нейросеть не подключена, отвечаю по правилам мониторинга.\n\nПокрытие сейчас ${det.coverage_now == null ? "—" : c2(det.coverage_now)} при ковенанте ${c2(det.forecast.covenant)}. ${rep.summary}\n` + rep.findings.slice(0, 5).map(f => `• ${f.title}${f.server ? " (" + f.server + (f.gpu != null ? ", GPU " + f.gpu : "") + ")" : ""}: ${f.detail}`).join("\n") + (rep.recommendations.length ? "\n\nРекомендации:\n" + rep.recommendations.map(r => "• " + r).join("\n") : "") }; });
 R("POST", "/deals/([\\w-]+)/incident", "reassess", async (b, m) => {
   const d = getDeal(m[1], false), srv = d.servers[d.servers.length - 1];
   if (b.type === "overheat") srv.gpus.slice(0, 3).forEach(g => { g.temp = 91; g.hot = true; }); else if (b.type === "swap") srv.gpus[srv.gpus.length - 1].actual_serial = "1654029999" + hex(3); else if (b.type === "offline") { srv.frozen = true; srv.last_seen = nowS() - 26 * 3600; }
@@ -416,7 +457,7 @@ window.CC_DEMO_SAMPLES = { template: TEMPLATE, smi: servers => smiCsv(servers) }
 /* ---------- файлы в песочнице не сохраняются: показываем содержимое в окне ---------- */
 function showDoc(title, kind, content, note) {
   const m = document.createElement("div"); m.className = "modal-ov";
-  m.innerHTML = `<div class="modal-box" style="width:min(900px,96vw);display:flex;flex-direction:column;max-height:88vh"><button class="modal-x" aria-label="Закрыть">×</button><h2>${esc(title)}</h2>${kind === "text" ? '<div class="row" style="margin:6px 0 12px"><button class="btn sm" id="cp">Копировать</button></div>' : '<div style="height:10px"></div>'}${kind === "html" ? '<iframe id="fr" style="border:1px solid var(--line);border-radius:12px;flex:1;min-height:60vh;background:#fff"></iframe>' : '<pre id="tx" style="margin:0;overflow:auto;flex:1;background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;font-size:13px;white-space:pre-wrap"></pre>'}<p class="muted" style="font-size:13px;margin:12px 0 0">${esc(note || "В демо файл не сохраняется на диск: в обычной версии приложения это обычная загрузка.")}</p></div>`;
+  m.innerHTML = `<div class="modal-box" style="width:min(900px,96vw);display:flex;flex-direction:column;max-height:88vh"><button class="modal-x" aria-label="Закрыть">×</button><h2>${esc(title)}</h2>${kind === "text" ? '<div class="row" style="margin:6px 0 12px"><button class="btn sm" id="cp">Копировать</button></div>' : '<div style="height:10px"></div>'}${kind === "html" ? '<iframe id="fr" sandbox="" style="border:1px solid var(--line);border-radius:12px;flex:1;min-height:60vh;background:#fff"></iframe>' : '<pre id="tx" style="margin:0;overflow:auto;flex:1;background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;font-size:13px;white-space:pre-wrap"></pre>'}<p class="muted" style="font-size:13px;margin:12px 0 0">${esc(note || "В демо файл не сохраняется на диск: в обычной версии приложения это обычная загрузка.")}</p></div>`;
   document.body.appendChild(m); if (kind === "html") m.querySelector("#fr").srcdoc = content; else m.querySelector("#tx").textContent = content;
   const close = () => { document.removeEventListener("keydown", onk, true); m.remove(); }, onk = e => { if (e.key === "Escape") close(); }; document.addEventListener("keydown", onk, true);
   m.querySelector(".modal-x").onclick = close; m.addEventListener("mousedown", e => { if (e.target === m) close(); });

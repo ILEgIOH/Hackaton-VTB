@@ -43,6 +43,7 @@ async function viewPortfolio(query) {
 
 /* ---------- рыночные данные ---------- */
 async function viewMarket() {
+  if (window.CC_JURY) return window.CC_JURY_MARKET_VIEW();
   const M = await api("/market"), MAX = 4e6, pc = v => v / MAX * 100;
   let open = null, sortKey = null, sortDir = 1;
   const rowsOf = () => sortKey ? [...M.rows].sort((a, b) => ((a[sortKey] ?? 0) - (b[sortKey] ?? 0)) * sortDir) : M.rows;

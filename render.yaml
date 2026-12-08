@@ -1,11 +1,21 @@
-# Render Blueprint: New + → Blueprint → выбрать репозиторий. Бесплатный план, без ключей.
+# Separate jury service; do not replace the main MVP.
 services:
   - type: web
-    name: compute-collateral
+    name: compute-collateral-jury
     runtime: docker
     plan: free
-    branch: main
-    healthCheckPath: /
+    branch: demo/jury-safe
+    dockerfilePath: ./deploy/Dockerfile.jury
+    dockerContext: .
+    healthCheckPath: /health
     envVars:
-      - key: CC_PUBLIC_DEMO
-        value: "1"
+      - key: CC_JURY_AI_CODE
+        generateValue: true
+      - key: CC_JURY_AI_LIMIT
+        value: "30"
+      - key: CC_AI_BASE_URL
+        sync: false
+      - key: CC_AI_MODEL
+        sync: false
+      - key: CC_AI_API_KEY
+        sync: false
