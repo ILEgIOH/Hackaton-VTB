@@ -1,0 +1,31 @@
+name: Backup jury video
+on:
+  push:
+    branches: [demo/backup-video]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install openpyxl reportlab python-docx
+      - run: python demo/build_jury.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tools/record_jury_video.mjs
+      - run: |
+          ffmpeg -y -i backup-recording/demo.webm -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart -an backup-recording/ComputeCollateral_backup.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 backup-recording/ComputeCollateral_backup.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ComputeCollateral-backup-video
+          path: backup-recording/ComputeCollateral_backup.mp4
+          retention-days: 30
