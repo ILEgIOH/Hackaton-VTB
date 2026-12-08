@@ -66,14 +66,14 @@ class Engine(unittest.TestCase):
 
     def test_silent_server_gets_7_percent(self):
         d = make_deal(last_seen=time.time() - 26 * 3600)
-        self.assertEqual(engine.valuation(d)["wear"], 0.07)
+        self.assertAlmostEqual(engine.valuation(d)["wear"], 0.07, places=9)
         self.assertFalse(engine.is_online(d["servers"][0], time.time()))
         ok = make_deal(last_seen=time.time() - 30 * 60)
         self.assertTrue(engine.is_online(ok["servers"][0], time.time()))
         self.assertLess(engine.valuation(ok)["wear"], 0.04)
 
     def test_no_telemetry_haircut(self):
-        self.assertEqual(engine.valuation(make_deal(mode="none"))["wear"], 0.07)
+        self.assertAlmostEqual(engine.valuation(make_deal(mode="none"))["wear"], 0.07, places=9)
 
     def test_low_data_weights(self):
         d = make_deal(16, model="H200")
