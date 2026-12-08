@@ -32,9 +32,11 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
     try {
-      const response = await fetch("/jury-ai", {method:"POST", headers:{"Content-Type":"application/json","X-Jury-Code":code},
+      const response = await fetch("/jury-ai", {method:"POST", headers:{"Content-Type":"application/json","X-Jury-Code-Encoded":encodeURIComponent(code)},
         body: JSON.stringify({snapshot,question}), signal:controller.signal, cache:"no-store"});
-      const result = await response.json();
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("Сервер Netlify вернул не JSON (HTTP " + response.status + "). Проверьте журнал Functions."); }
       if (!response.ok) {
         if (response.status === 403) code = "";
         aiButton.textContent = code ? "ИИ: ошибка API" : "ИИ: правила / ввести код";
@@ -44,6 +46,7 @@
       return result;
     } catch(e) {
       if (e.name === "AbortError") { aiButton.textContent = "ИИ: тайм-аут"; throw new Error("Истекло время ожидания модели"); }
+      if (e instanceof TypeError) { aiButton.textContent = "ИИ: ошибка сети"; throw new Error("Браузер не смог отправить запрос к /jury-ai. Проверьте соединение и Network в Safari."); }
       throw e;
     } finally { clearTimeout(timer); }
   };

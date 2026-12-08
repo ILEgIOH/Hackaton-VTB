@@ -42,7 +42,7 @@ function post(url, body, headers, timeout, ca) {
       let n=0, chunks=[];
       res.on("data",chunk=>{n+=chunk.length;if(n>128000){req.destroy(Error("large response"));return;}chunks.push(chunk);});
       res.on("error",reject);
-      res.on("end",()=>{try{if(res.statusCode!==200)throw Error("provider HTTP "+res.statusCode);resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));}catch(e){reject(e);}});
+      res.on("end",()=>{try{if(res.statusCode!==200){const e=Error("provider HTTP "+res.statusCode);e.status=res.statusCode;throw e;}resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));}catch(e){reject(e);}});
     });
     const timer=setTimeout(()=>req.destroy(Error("provider timeout")),timeout);
     req.once("close",()=>clearTimeout(timer));req.on("error",reject);req.end(body);
@@ -80,7 +80,9 @@ export function handlerFor(env, call=callGiga) {
       return reply(503,{error:"Реальный ИИ не настроен"});
     if(env.CC_JURY_AI_UNTIL && !(Date.now()<Date.parse(env.CC_JURY_AI_UNTIL)))
       return reply(503,{error:"Срок доступа к ИИ завершён"});
-    const provided=request.headers.get("X-Jury-Code")||"";
+    let provided=request.headers.get("X-Jury-Code")||"";
+    try { const encoded=request.headers.get("X-Jury-Code-Encoded"); if(encoded!==null) provided=decodeURIComponent(encoded); }
+    catch { return reply(403,{error:"Некорректный код доступа"}); }
     if(!timingSafeEqual(digest(provided),digest(env.CC_JURY_AI_CODE)))
       return reply(403,{error:"Неверный код доступа к ИИ"});
     if(!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
@@ -92,7 +94,17 @@ export function handlerFor(env, call=callGiga) {
       data=validate(JSON.parse(body));
     }catch{return reply(400,{error:"Некорректный запрос; вопрос до 240 символов"});}
     try{return reply(200,await call(data,env));}
-    catch{return reply(502,{error:"GigaChat временно недоступен. Проверьте ключ, сертификат и доступ к модели."});}
+    catch(e){
+      const tlsCodes = ["UNABLE_TO_VERIFY_LEAF_SIGNATURE","UNABLE_TO_GET_ISSUER_CERT_LOCALLY","SELF_SIGNED_CERT_IN_CHAIN","DEPTH_ZERO_SELF_SIGNED_CERT","CERT_HAS_EXPIRED","ERR_TLS_CERT_ALTNAME_INVALID"];
+      let reason="GigaChat временно недоступен. Проверьте журнал Functions.";
+      if(tlsCodes.includes(e?.code)) reason="Ошибка TLS: сертификат GigaChat не прошёл проверку. Добавьте официальную цепочку CA в CC_GIGA_CA_PEM.";
+      else if([401,403].includes(e?.status)) reason="GigaChat отклонил авторизацию (HTTP "+e.status+"). Проверьте Authorization Key, scope и права на модель.";
+      else if(e?.status===429) reason="GigaChat ограничил запросы (HTTP 429). Проверьте лимиты провайдера.";
+      else if(e?.status===400 || e?.status===404) reason="GigaChat отклонил запрос (HTTP "+e.status+"). Проверьте название и доступность модели.";
+      else if(["ETIMEDOUT","ECONNRESET","ENOTFOUND","EAI_AGAIN","ECONNREFUSED"].includes(e?.code)||e?.message==="provider timeout") reason="Сетевое соединение Netlify с GigaChat не установлено или истекло время ожидания.";
+      console.warn("jury-ai provider failure", {code:tlsCodes.includes(e?.code)?e.code:undefined,status:Number.isInteger(e?.status)?e.status:undefined});
+      return reply(502,{error:reason});
+    }
   };
 }
 export default handlerFor(process.env);

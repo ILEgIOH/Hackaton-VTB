@@ -25,3 +25,10 @@ test("bounds, text masking and platform throttling",()=>{
   assert.equal(validate({snapshot,question:"test@example.com"}).question,"[EMAIL]");
   assert.equal(config.rateLimit.windowLimit,6);
 });
+
+test("Unicode access code travels in an ASCII percent-encoded header",async()=>{
+  const code="Тестовый-код-доступа-123";
+  const h=handlerFor({...env,CC_JURY_AI_CODE:code},async()=>({answer:"test",model:"test"}));
+  const r=new Request("https://example.com/jury-ai",{method:"POST",headers:{"X-Jury-Code-Encoded":encodeURIComponent(code),"Content-Type":"application/json"},body:JSON.stringify({snapshot,question:"Тест"})});
+  assert.equal((await h(r)).status,200);
+});

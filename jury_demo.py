@@ -220,7 +220,14 @@ def create_jury_server(host: str, port: int, market: dict, provider=None, limit:
             if provider is None:
                 return self.reply(503, {"error": "Реальный ИИ не настроен"})
             cfg, code = provider
+            from urllib.parse import unquote
             provided = self.headers.get("X-Jury-Code", "")
+            encoded = self.headers.get("X-Jury-Code-Encoded")
+            if encoded is not None:
+                try:
+                    provided = unquote(encoded, errors="strict")
+                except UnicodeError:
+                    return self.reply(403, {"error": "Некорректный код доступа"})
             if not hmac.compare_digest(provided.encode("utf-8"), code.encode("utf-8")):
                 return self.reply(403, {"error": "Неверный код доступа к ИИ"})
             try:
