@@ -38,17 +38,48 @@ async function caption(title){
      {transform:"translateX(0)",opacity:1,offset:.12},
      {transform:"translateX(0)",opacity:1,offset:.86},
      {transform:"translateX(110%)",opacity:0,offset:1}
-   ],{duration:3800,easing:"ease-in-out",fill:"both"});
+   ],{duration:5200,easing:"ease-in-out",fill:"both"});
  },title);
 }
+// Scroll the actual containing panel using a timed easing curve, not a jump.
+async function scrollTo(sel,align="center",duration=1800){
+ const el=page.locator(sel).first();await el.waitFor();
+ await el.evaluate(async (el,{align,duration})=>{
+   const ancestors=[];
+   for(let p=el.parentElement;p;p=p.parentElement){
+     if(p.scrollHeight>p.clientHeight+5&&/auto|scroll/.test(getComputedStyle(p).overflowY))ancestors.push(p);
+   }
+   const root=document.scrollingElement;
+   if(root&&!ancestors.includes(root))ancestors.push(root);
+   for(const p of ancestors){
+     const isRoot=p===root,r=el.getBoundingClientRect(),v=isRoot?{top:0,bottom:innerHeight,height:innerHeight}:p.getBoundingClientRect();
+     const from=p.scrollTop;
+     const offset=align==="start"?r.top-v.top-24:r.top-v.top-(v.height-Math.min(r.height,v.height-48))/2;
+     const to=Math.max(0,Math.min(p.scrollHeight-p.clientHeight,from+offset));
+     if(Math.abs(to-from)<12)continue;
+     const prev=p.style.scrollBehavior;p.style.scrollBehavior="auto";
+     await new Promise(resolve=>{
+       const begin=performance.now();
+       const tick=now=>{
+         const t=Math.min(1,(now-begin)/duration),ease=t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+         p.scrollTop=from+(to-from)*ease;
+         if(t<1)requestAnimationFrame(tick);else resolve();
+       };
+       requestAnimationFrame(tick);
+     });
+     p.style.scrollBehavior=prev;
+   }
+ },{align,duration});
+ await pause(250);
+}
 async function click(sel){
- const el=page.locator(sel).first();await el.waitFor();await el.scrollIntoViewIfNeeded();
- const b=await el.boundingBox();if(b)await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:10});
- await pause(180);await el.click();
+ const el=page.locator(sel).first();await el.waitFor();
+ if(!(await el.evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=40&&r.bottom<=innerHeight-35&&r.left>=0&&r.right<=innerWidth;})))await scrollTo(sel);
+ const b=await el.boundingBox();
+ if(b){const x=b.x+b.width/2,y=b.y+b.height/2;await page.mouse.move(x,y,{steps:24});}
+ await pause(550);await el.click();await pause(450);
 }
-async function scrollTo(sel){
- await page.locator(sel).first().evaluate(el=>el.scrollIntoView({block:"start",behavior:"smooth"}));await pause(500);
-}
+
 try{
  await page.goto("http://127.0.0.1:"+server.address().port+"/#/portfolio");
  await page.locator('#lf input[name="email"]').fill("e.sokolova@bank.ru");
@@ -60,36 +91,41 @@ try{
    document.addEventListener("mousemove",e=>{c.style.left=e.clientX+"px";c.style.top=e.clientY+"px";c.style.opacity="1";});
  });
  await caption("01 / Портфель залогов");
+ await pause(9000);
+ await click('[data-id="neurocluster"]');
+ await page.locator("#h-ltv").waitFor();
+ await caption("02 / Стоимость и LTV");
  await pause(10000);
- await click('[data-id="neurocluster"]');await page.locator("#h-ltv").waitFor();
- await caption("02 / Оценка и LTV");
- await pause(12000);
- await scrollTo(".chartpanel");await pause(10000);
+ await scrollTo(".chartpanel","start",2000);
+ await pause(9000);
+ // Return slowly to the tabs before switching to equipment.
+ await scrollTo('[data-tab="equipment"]',"center",1800);
  await click('[data-tab="equipment"]');
  await page.getByText("Серийные номера",{exact:true}).first().waitFor();
- await caption("03 / Мониторинг GPU");
- await pause(10000);
- await click('[data-tab="ai"]');await page.locator("#qq").waitFor();
+ await caption("03 / Сверка GPU");
+ await pause(8500);
+ await click('[data-tg="1"]');
+ await pause(5500);
+ await click('[data-tab="ai"]');
+ await page.locator("#qq").waitFor();
  await caption("04 / Симуляция подмены");
- await click('[data-inc="swap"]');await pause(3000);
- await click("#run");await page.getByText("Финансовый стресс-тест",{exact:true}).waitFor();
- await caption("05 / Стресс-тест");
- await scrollTo(".info:has(h2:text-is('Финансовый стресс-тест'))").catch(async()=>{await page.getByText("Финансовый стресс-тест",{exact:true}).evaluate(el=>el.scrollIntoView({block:"start"}));});
- await pause(14000);
+ await pause(4500);
+ await click('[data-inc="swap"]');
+ await pause(5000);
+ await click("#run");
+ await page.getByText("Финансовый стресс-тест",{exact:true}).waitFor();
+ await pause(4000);
+ await scrollTo(".info:has(h2:text-is('Финансовый стресс-тест'))","start",2100);
+ await caption("05 / Финансовый риск");
+ await pause(12500);
  const d=await page.evaluate(()=>window.CC_DEMO("/deals/neurocluster"));
  assert.equal(d.ai_report.impact.affected,1);
- await caption("06 / Анализ по правилам");
- await page.locator("#qq").fill("Какие риски у сделки?");
- await click("#ask");await page.locator("#msgs").getByText(/Демо-режим/).waitFor();
- await scrollTo("#jury-chat-card");await pause(13000);
- await page.evaluate(()=>location.hash="#/market");await page.locator("#jury-quote").waitFor();
- await caption("07 / Рыночные источники");
- await scrollTo("#jury-quote");await page.locator("#jury-quote").selectOption("1");await pause(10000);
- await page.evaluate(()=>location.hash="#/deal/neurocluster");await page.locator("#exp").waitFor();
- await click("#exp");await click('.modal-ov [data-a="ok"]');await page.locator("iframe#fr").waitFor();
- await page.frameLocator("iframe#fr").getByRole("heading",{name:"Заключение об оценке залога"}).waitFor();
- await caption("08 / Предпросмотр заключения");
- await pause(12000);
+ // Show the real equipment mismatch produced by the simulated incident.
+ await scrollTo('[data-tab="equipment"]',"center",2000);
+ await click('[data-tab="equipment"]');
+ await page.getByText(/Серийный номер GPU .* не совпадает с договором/).first().waitFor();
+ await caption("06 / Подмена обнаружена");
+ await pause(10500);
  console.log("RECORDING_OK",JSON.stringify({market:d.detail.valuation.market,impact:d.ai_report.impact.haircut}));
 }finally{
  await context.close();await browser.close();await new Promise(r=>server.close(r));
